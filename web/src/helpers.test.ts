@@ -2,6 +2,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {kstInput,toIso,permissions,freshForProposal,reviewComparisonInput,currentAnalysisInput,sameDraftRequest} from './helpers.ts';
+import {findPdfReceipt} from './review-receipt.ts';
 test('KST preserves the instant and rejects invalid input',()=>{assert.equal(toIso('2026-09-20T10:00'),'2026-09-20T01:00:00.000Z');assert.equal(kstInput(new Date('2026-09-20T01:00:00Z')),'2026-09-20T10:00');assert.throws(()=>toIso(''));});
 
 test('historical and future analysis stays read-only in the console',()=>{
@@ -88,4 +89,31 @@ test('guidance rejects stale and incompatible actions', async()=>{
   assert.equal(readGuidance(broken,2),null);
  }
  assert.deepEqual(readGuidance({...valid,actions:[]},2),{...valid,actions:[]});
+});
+
+test('a PDF receipt projects the SHA-256, creator and timestamp from its matching audit event',()=>{
+ const created = {kind:'PDF_CREATED',actor:'reviewer',logged_at:'2026-12-02T01:02:03Z',details:{receipt_id:'saved',sha256:'f'.repeat(64)}};
+ assert.deepEqual(findPdfReceipt([{...created,details:{...created.details,receipt_id:'other'}},created],'saved'),{
+  sha256:created.details.sha256,createdBy:'reviewer',createdAt:created.logged_at,
+ });
+});
+
+test('a report receipt cannot borrow an unrelated, malformed, or non-PDF audit hash',()=>{
+ const event = {kind:'PDF_CREATED',actor:'reviewer',logged_at:'2026-12-02T01:02:03Z',details:{receipt_id:'saved',sha256:'f'.repeat(64)}};
+ assert.equal(findPdfReceipt([event],'other'),null);
+ assert.equal(findPdfReceipt([{...event,kind:'APPROVED'}],'saved'),null);
+ assert.equal(findPdfReceipt([{...event,details:{...event.details,sha256:'fake'}}],'saved'),null);
+});
+
+test('line diff omits unchanged text and exposes changes in procedure order',async()=>{
+ const {changedLines}=await import('./review-diff.ts');
+ const source=(text:string)=>({source_id:'SOP.md',text});
+ assert.deepEqual(changedLines([source('Inspect\nStop\nIsolate')],[source('Inspect\nIsolate\nStop')]),[
+  {source:'SOP.md',text:'Stop',tone:'fail'},
+  {source:'SOP.md',text:'Stop',tone:'pass'},
+ ]);
+ assert.deepEqual(changedLines([source('Inspect\nStop')],[source('Inspect\nDocument')]),[
+  {source:'SOP.md',text:'Stop',tone:'fail'},
+  {source:'SOP.md',text:'Document',tone:'pass'},
+ ]);
 });

@@ -45,6 +45,8 @@ class ProposalDetail(BaseModel):
     evidence_reviewable: bool
     citations: list[Citation]
     review_context: dict[str, str] | None
+    comparison_context: dict[str, str] | None = None
+    review_lock_reason: Literal["CONFLICT", "EVIDENCE_CHANGED"] | None = None
     guidance: ProposalGuidance | None = None
     action: str | None = None
     owner_user: str | None = None
@@ -100,6 +102,8 @@ class DecisionInput(DecisionRequest):
 class ExecuteInput(ExecuteRequest):
     actor: Actor | None = None
     output: Literal["mock", "pdf"] = "mock"
+    expected_hash: str | None = Field(default=None, min_length=64, max_length=64)
+    expected_version: int | None = Field(default=None, ge=0, strict=True)
 
 
 class LoginInput(BaseModel):
@@ -321,7 +325,7 @@ def create_app(db_path: str | Path | None = None, *, hybrid: HybridRag | None = 
     def clock():
         return datetime.now(timezone.utc).isoformat()
 
-    def _latest_evidence_changed(request: AnalyzeRequest, snapshot, db=None) -> bool:
+    def _latest_evidence_change(request: AnalyzeRequest, snapshot, db=None):
         now = datetime.now(timezone.utc)
         actual = evaluate_authorized(request.model_copy(update={"effective_at": now, "known_as_of": now}),
                                      evidence_connection=db)
@@ -329,7 +333,9 @@ def create_app(db_path: str | Path | None = None, *, hybrid: HybridRag | None = 
             x.state, x.recommended_action,
             [(c.evidence_id, c.source_version, c.checksum) for c in x.citations],
         )
-        return signature(snapshot) != signature(actual)
+        if signature(snapshot) != signature(actual):
+            return "CONFLICT" if actual.state == "CONFLICT" else "EVIDENCE_CHANGED"
+        return None
 
     def row_or_404(db, proposal_id: str):
         row = db.execute("SELECT * FROM proposals WHERE id=?", (proposal_id,)).fetchone()
@@ -434,7 +440,7 @@ def create_app(db_path: str | Path | None = None, *, hybrid: HybridRag | None = 
 
     def require_current_evidence(db, row, actor):
         _, request, snapshot, matches = evidence_snapshot(db, row, actor)
-        if not matches or _latest_evidence_changed(request, snapshot, db):
+        if not matches or _latest_evidence_change(request, snapshot, db):
             db.execute("UPDATE proposals SET state='EXPIRED' WHERE id=?", (row["id"],))
             log(db, row["id"], "EVIDENCE_CHANGED", actor.user_id)
             db.commit()
@@ -690,12 +696,15 @@ def create_app(db_path: str | Path | None = None, *, hybrid: HybridRag | None = 
             readable(row, actor)
             receipt = operation_receipt(db, proposal_id)
             state = row["state"]
+            review_lock_reason = None
             if state in ("SUCCEEDED", "UNKNOWN_RECONCILE"):
                 stored, snapshot = readable_evidence(db, row, actor)
                 matches = reviewable = snapshot is not None
             else:
                 stored, request, snapshot, matches = evidence_snapshot(db, row, actor)
-                reviewable = matches and not _latest_evidence_changed(request, snapshot, db)
+                if matches:
+                    review_lock_reason = _latest_evidence_change(request, snapshot, db)
+                reviewable = matches and review_lock_reason is None
             version, assignee, generation = review_state(db, proposal_id)
             valid = state == "APPROVED" and approval_valid(db, row, generation)
             eligible = eligible_approver(row, actor)
@@ -724,6 +733,11 @@ def create_app(db_path: str | Path | None = None, *, hybrid: HybridRag | None = 
                 result["review_due_at"] = row["review_due_at"]
             if reviewable:
                 result["review_context"] = stored.model_dump(mode="json", include={"claim_key", "effective_at", "known_as_of"})
+            elif review_lock_reason:
+                result["review_lock_reason"] = review_lock_reason
+                result["comparison_context"] = stored.model_dump(
+                    mode="json", include={"claim_key", "effective_at", "known_as_of"},
+                )
             return result
 
     @app.post("/api/v1/proposals/{proposal_id}/decision")
@@ -783,7 +797,7 @@ def create_app(db_path: str | Path | None = None, *, hybrid: HybridRag | None = 
             else:
                 # A different reviewer without evidence access must not expire another user's draft.
                 _, review_request, snapshot, matches = evidence_snapshot(db, row, actor)
-                if not matches or _latest_evidence_changed(review_request, snapshot, db):
+                if not matches or _latest_evidence_change(review_request, snapshot, db):
                     raise HTTPException(409, "Evidence changed or is not reviewable; create a new draft")
                 new_state = "PENDING_APPROVAL"
             db.execute("UPDATE proposals SET state=?, decided_by=? WHERE id=?",
@@ -809,9 +823,14 @@ def create_app(db_path: str | Path | None = None, *, hybrid: HybridRag | None = 
             authorized_approver(row, actor)
             if row["state"] not in ("APPROVED", "SUCCEEDED", "UNKNOWN_RECONCILE"):
                 raise HTTPException(409, "Unapproved or terminal proposal")
-            _, assignee, generation = review_state(db, proposal_id)
+            version, assignee, generation = review_state(db, proposal_id)
             if row["decided_by"] != actor.user_id or (assignee is not None and assignee != actor.user_id):
                 raise HTTPException(403, "Original approving actor required")
+            if (
+                (body.expected_hash is not None and body.expected_hash != row["fingerprint"])
+                or (body.expected_version is not None and body.expected_version != version)
+            ):
+                raise HTTPException(409, "Review snapshot changed; refresh the proposal")
             if row["state"] == "UNKNOWN_RECONCILE":
                 return receipt_unavailable(db, row, actor)
             receipt = operation_receipt(db, proposal_id)
@@ -918,7 +937,8 @@ def create_app(db_path: str | Path | None = None, *, hybrid: HybridRag | None = 
 
     @app.get("/api/v1/proposals")
     def proposals(http: Request, actor: Actor = Depends(principal),
-                  review_queue: Literal["overdue", "unscheduled"] | None = None):
+                  review_queue: Literal["overdue", "unscheduled"] | None = None,
+                  include_review_locks: bool = False):
         if len(http.query_params.getlist("review_queue")) > 1:
             raise HTTPException(422, "Choose one review queue")
         as_of = queue_timestamp(datetime.now(timezone.utc)) if review_queue else None
@@ -945,6 +965,10 @@ def create_app(db_path: str | Path | None = None, *, hybrid: HybridRag | None = 
                                 decided_by=row["decided_by"], asset_id=stored.asset_id, fingerprint=row["fingerprint"])
                     if review_queue:
                         item["review_due_at"] = row["review_due_at"]
+                    if include_review_locks and row["state"] in ("PENDING_APPROVAL", "APPROVED", "EXPIRED"):
+                        reason = _latest_evidence_change(stored.model_copy(update={"actor": actor}), snapshot, db)
+                        if reason:
+                            item["review_lock_reason"] = reason
                 items.append(item)
             return {"items": items, "as_of": as_of} if review_queue else {"items": items}
 
