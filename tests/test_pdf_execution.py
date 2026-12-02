@@ -50,9 +50,23 @@ def test_pdf_approval_loss_restart_integrity_and_no_duplicate(tmp_path):
                 "decision": "approve", "expected_hash": proposal["fingerprint"],
             })
             assert decision.status_code == 200, decision.text
+            approved = (await client.get(route)).json()
+            bound_execute = {
+                **execute,
+                "expected_hash": proposal["fingerprint"],
+                "expected_version": approved["review_version"],
+            }
+            assert (await client.post(route + "/execute", json={
+                **bound_execute, "expected_version": approved["review_version"] - 1,
+            })).status_code == 409
+            assert (await client.post(route + "/execute", json={
+                **bound_execute, "expected_hash": "0" * 64,
+            })).status_code == 409
+            with closing(sqlite3.connect(path)) as db:
+                assert db.execute("SELECT count(*) FROM work_orders").fetchone() == (0,)
             first, second = await asyncio.gather(
-                client.post(route + "/execute", json=execute),
-                client.post(route + "/execute", json=execute),
+                client.post(route + "/execute", json=bound_execute),
+                client.post(route + "/execute", json=bound_execute),
             )
             for reply in (first, second):
                 assert reply.json() == {"state": "UNKNOWN_RECONCILE", "receipt_id": None}

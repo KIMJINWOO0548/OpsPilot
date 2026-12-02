@@ -2,11 +2,11 @@
 
 **운영 규정의 권한·버전·충돌을 확인하고, 독립 승인으로 확정한 조치를 PDF와 영수증으로 남기는 AI 운영 콘솔입니다.** IT 운영팀이 “지금 이 조치를 해도 되는가, 당시 근거는 무엇이었는가”를 한 흐름에서 검토할 수 있습니다.
 
-[Windows 다운로드](https://github.com/KIMJINWOO0548/OpsPilot/releases/latest) · [90초 시연](docs/PORTFOLIO_DEMO.md) · [합성 승인 PDF](docs/portfolio/approved-report-sample.pdf) · [Windows 실행](#실행하기) · [근거 검증 계약](docs/architecture/EIE_CONTRACT.md)
+[Windows 다운로드](https://github.com/KIMJINWOO0548/OpsPilot/releases/latest) · [시연 안내](docs/PORTFOLIO_DEMO.md) · [합성 승인 PDF](docs/portfolio/approved-report-sample.pdf) · [실행하기](#실행하기) · [근거 검증 계약](docs/architecture/EIE_CONTRACT.md)
 
-![OpsPilot-X Windows 15초 시연. SOP 원문 확인, 독립 승인, 앱 재시작 후 영수증 복구, 한글 PDF 저장 순서](docs/portfolio/opspilot-windows-demo.gif)
+![OpsPilot-X 브라우저 승인함 시연. 인용 원문, 규정 충돌 잠금, 승인 영수증과 PDF](docs/portfolio/opspilot-web-demo.gif)
 
-*Windows 포터블 앱에서 합성 요청 한 건을 검토하고 복구한 화면을 15초로 편집했습니다.*
+*22초 Chrome 시연에서 합성 요청의 인용 원문과 규정 변경 줄을 확인합니다. 충돌 요청의 잠금 상태를 확인한 뒤 다른 요청을 독립 승인하고, 영수증을 발급해 PDF로 내보냅니다.*
 
 ## 무엇을 할 수 있나요?
 
@@ -18,7 +18,7 @@
 
 | 경로 | 시작 방법 |
 | --- | --- |
-| Windows 앱 | Windows x64 포터블 ZIP을 새 폴더에 풀고 `OpsPilot-X.cmd`를 실행합니다. 합성 데모 계정은 첫 실행에서 만들어지며 명령 창에 계정 파일 위치가 표시됩니다. [운영 안내](desktop/portfolio/README.ko.md) · [번들 만들기](desktop/flutter/README.md) |
+| Windows 앱 | Windows x64 포터블 ZIP을 새 폴더에 풀고 `OpsPilot-X.cmd`를 실행합니다. 합성 데모 계정은 첫 실행에서 만들어지며 명령 창에 계정 파일 위치가 표시됩니다. [15초 시연](docs/portfolio/opspilot-windows-demo.gif) · [운영 안내](desktop/portfolio/README.ko.md) · [번들 만들기](desktop/flutter/README.md) |
 | 소스에서 즉시 확인 | Python 3.12로 가상 환경을 만들고 아래 스모크를 실행합니다. 합성 요청 → 독립 승인 → 응답 유실 → 영수증 복구를 외부 API 키나 모델 다운로드 없이 확인합니다. |
 | 브라우저 콘솔 | FastAPI·React를 함께 실행합니다. 개발용 데모와 Docker 실행 절차가 있습니다. [실행 가이드](docs/DEPLOYMENT.md) |
 
