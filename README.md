@@ -4,9 +4,9 @@
 
 [Windows 다운로드](https://github.com/KIMJINWOO0548/OpsPilot/releases/latest) · [시연 안내](docs/PORTFOLIO_DEMO.md) · [합성 승인 PDF](docs/portfolio/approved-report-sample.pdf) · [실행하기](#실행하기) · [근거 검증 계약](docs/architecture/EIE_CONTRACT.md)
 
-![OpsPilot-X 브라우저 승인함 시연. 인용 원문, 규정 충돌 잠금, 승인 영수증과 PDF](docs/portfolio/opspilot-web-demo.gif)
+![OpsPilot-X 승인함 합성 시연. 인용 원문, 규정 충돌 잠금, 승인 영수증과 PDF](docs/portfolio/opspilot-web-demo.gif)
 
-*22초 Chrome 시연에서 합성 요청의 인용 원문과 규정 변경 줄을 확인합니다. 충돌 요청의 잠금 상태를 확인한 뒤 다른 요청을 독립 승인하고, 영수증을 발급해 PDF로 내보냅니다.*
+*Stageshow로 구성한 16초 웹 승인함 시연입니다. 인용 원문을 열고, 충돌로 잠긴 요청에서 규정 변경 줄을 확인한 뒤 다른 요청을 독립 승인해 PDF 영수증을 내보냅니다.*
 
 ## 무엇을 할 수 있나요?
 
