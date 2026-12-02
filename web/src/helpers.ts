@@ -32,9 +32,10 @@ export function currentAnalysisInput(asset:string,now=new Date()){
  const instant=now.toISOString();
  return {asset_id:asset.trim(),claim_key:'inspection_priority',effective_at:instant,known_as_of:instant};
 }
-export function reviewComparisonInput(proposal:{asset_id?:string;evidence_reviewable?:boolean;review_context?:{claim_key:string;effective_at:string;known_as_of:string}|null},now=new Date()){
- if(proposal.evidence_reviewable!==true||!proposal.asset_id||!proposal.review_context)return null;
- const saved=proposal.review_context;
+type ReviewClocks={claim_key:string;effective_at:string;known_as_of:string};
+export function reviewComparisonInput(proposal:{asset_id?:string;evidence_reviewable?:boolean;review_context?:ReviewClocks|null;comparison_context?:ReviewClocks|null},now=new Date()){
+ const saved=proposal.evidence_reviewable===true?proposal.review_context:proposal.comparison_context;
+ if(!proposal.asset_id||!saved)return null;
  return {asset_id:proposal.asset_id,claim_key:saved.claim_key,effective_at:saved.effective_at,before_known_as_of:saved.known_as_of,after_known_as_of:now.toISOString()};
 }
 

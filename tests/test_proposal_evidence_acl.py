@@ -1,6 +1,7 @@
 """Proposal review uses each caller's current document ACL, not the drafter's."""
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import sqlite3
 
@@ -85,6 +86,38 @@ def test_review_context_disappears_when_evidence_access_is_revoked(review_case):
     assert response.json()["review_context"] is None
     assert response.json()["state"] == "PENDING_APPROVAL"
     assert_no_hidden_metadata(response, source)
+    assert_no_work_orders(path)
+
+
+def test_console_conflict_lock_keeps_read_only_clocks_only_while_pinned_sources_are_visible(review_case):
+    client, path, source, proposal = review_case
+    login(client, "approver-1")
+    initial = client.get(endpoint(proposal)).json()
+    text = "A competing approved procedure requires a manual inspection."
+    competing = source.model_copy(update={
+        "evidence_id": "competing-procedure", "source_id": "competing-procedure.md",
+        "value": "manual_inspection", "text": text,
+        "checksum": hashlib.sha256(text.encode()).hexdigest(),
+        "recorded_at": datetime.now(timezone.utc),
+    })
+    initialize_evidence(path, [competing])
+
+    list_url = "/api/v1/proposals?include_review_locks=true"
+    detail = client.get(endpoint(proposal)).json()
+    assert detail["review_lock_reason"] == "CONFLICT"
+    assert detail["comparison_context"] == initial["review_context"]
+    assert detail["review_context"] is None
+    assert detail["evidence_reviewable"] is False
+    assert client.get(list_url).json()["items"][0]["review_lock_reason"] == "CONFLICT"
+    assert "review_lock_reason" not in client.get("/api/v1/proposals").json()["items"][0]
+
+    restrict_reviewer(path, source)
+    restricted = client.get(endpoint(proposal))
+    assert "comparison_context" not in restricted.json()
+    assert "review_lock_reason" not in restricted.json()
+    assert "review_lock_reason" not in client.get(list_url).json()["items"][0]
+    assert_no_hidden_metadata(restricted, source)
+    assert decision(client, proposal).status_code == 409
     assert_no_work_orders(path)
 
 
