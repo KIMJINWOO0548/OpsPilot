@@ -7,6 +7,8 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .copilot.restore import quarantine_restored_copilot
+
 REQUIRED_TABLES = frozenset({
     "users", "sessions", "evidence_documents", "evidence_acl",
     "proposals", "work_orders", "audit",
@@ -69,6 +71,7 @@ def _copy_database(source, destination, *, clear_sessions):
                             dst.execute('INSERT INTO audit VALUES (?,?,?,?,?)',
                                         (str(uuid.uuid4()), proposal_id, 'RESTORE_QUARANTINED',
                                          'system', datetime.now(timezone.utc).isoformat()))
+                        quarantine_restored_copilot(dst)
         _validate(temp)
         if os.name == "nt":
             # Windows rename atomically refuses an existing destination.

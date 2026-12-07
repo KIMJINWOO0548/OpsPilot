@@ -8,6 +8,8 @@ import {type ReviewAudit,type ReviewDocument} from './review-inspector';
 import {changedLines,type DiffLine} from './review-diff';
 import {findPdfReceipt} from './review-receipt';
 import {ReviewIcon} from './review-icons';
+import {capabilities, type Capabilities} from './copilot-api';
+import {CopilotWorkspace} from './copilot-workspace';
 type Session={user_id:string;role:string;tenant:string;team:string;csrf_token:string};
 type Evidence=Citation&{authority:string;text:string;value:string;valid_from:string;valid_to?:string;recorded_at:string;supersedes?:string[];score?:number;temporal_status:string};
 type Analysis={state:string;recommended_action?:string;reason:string;citations:Citation[];effective_at:string;known_as_of:string};
@@ -17,8 +19,9 @@ const privateRow=(row:ProposalRow):ProposalRow=>({proposal_id:row.proposal_id,st
 class ApiError extends Error {
  constructor(readonly status:number,message:string){super(message);}
 }
-const pages=[{id:'investigation',title:'근거 조사',en:'Investigation',icon:'⌕'},{id:'timeline',title:'근거 타임라인',en:'Evidence Timeline',icon:'▤'},{id:'approval',title:'승인함',en:'Approval Inbox',icon:'☑'}] as const;
+const pages=[{id:'investigation',title:'근거 조사',en:'Investigation',icon:'⌕'},{id:'timeline',title:'근거 타임라인',en:'Evidence Timeline',icon:'▤'},{id:'approval',title:'승인함',en:'Approval Inbox',icon:'☑'},{id:'copilot',title:'코파일럿',en:'Change Review',icon:'◇'}] as const;
 type Page=typeof pages[number]['id'];
+const hasCopilotLocation=()=>/^#copilot(?:\/|$)/.test(location.hash);
 const hasReviewDueFilter=(queue:ReviewQueue)=>queue==='overdue'||queue==='unscheduled';
 function Badge({state}:{state:string}){return <span className={`badge ${['SUPPORTED','APPROVED','SUCCEEDED','current','VALID'].includes(state)?'good':['CONFLICT','CONFLICTING','REJECTED','FAILED'].includes(state)?'bad':'warn'}`}><i/>{label(state)}</span>}
 function Empty({title,children}:{title:string;children:ReactNode}){return <div className="empty"><span className="empty-icon">▤</span><h3>{title}</h3><p>{children}</p></div>}
@@ -27,7 +30,9 @@ function Brand(){return <span className="brand"><span className="brand-mark"><Re
 function Citations({items}:{items:Citation[]}){return items.length?<div className="table-wrap"><table><thead><tr><th>근거 / 출처</th><th>버전</th><th>문서 위치</th><th>무결성</th></tr></thead><tbody>{items.map(c=><tr key={c.evidence_id}><td><strong>{c.evidence_id}</strong><small>{c.source_id}</small></td><td><span className="version">v{c.source_version}</span></td><td>{c.locator}</td><td><code title={c.checksum}>{c.checksum?.slice(0,12)}…</code></td></tr>)}</tbody></table></div>:<p className="inset muted">표시할 인용 근거가 없습니다.</p>}
 function App(){
  const [session,setSession]=useState<Session|null>(null),[checking,setChecking]=useState(true),[busy,setBusy]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState('');
- const [page,setPage]=useState<Page>('investigation'),[username,setUsername]=useState(''),[password,setPassword]=useState('');
+ const [page,setPage]=useState<Page>(()=>hasCopilotLocation()?'copilot':'investigation'),[username,setUsername]=useState(''),[password,setPassword]=useState('');
+ const [copilot,setCopilot]=useState<{session:Session;permissions:Capabilities|null}|null>(null);
+ const copilotPermissions=session&&copilot?.session===session?copilot.permissions:null;
  const [asset,setAsset]=useState('A-103'),[query,setQuery]=useState(''),[effective,setEffective]=useState(()=>kstInput()),[known,setKnown]=useState(()=>kstInput()),[assets,setAssets]=useState<string[]>([]);
  const [analysis,setAnalysis]=useState<Analysis|null>(null),[analyzedInput,setAnalyzedInput]=useState<Input|null>(null),[evidence,setEvidence]=useState<Evidence[]>([]),[searched,setSearched]=useState(false);
  const [laterKnown,setLaterKnown]=useState(()=>kstInput()),[comparison,setComparison]=useState<Comparison|null>(null);
@@ -62,8 +67,22 @@ function App(){
  async function run(name:string,task:()=>Promise<unknown>){if(busy)return;setBusy(name);setError('');setNotice('');try{await task();}catch(e){setError(e instanceof Error?e.message:'연결에 실패했습니다. 서버 상태를 확인하세요.');}finally{setBusy('');}}
  useEffect(()=>{fetch('/api/v1/auth/me',{credentials:'same-origin'}).then(async r=>{if(r.ok)setSession(await r.json());else if(r.status!==401)setError('로그인 상태를 확인할 수 없습니다.');}).catch(()=>setError('API에 연결할 수 없습니다. 서버를 확인하세요.')).finally(()=>setChecking(false));fetch('/health').then(r=>r.json()).then(h=>setHealth(h.ok===true)).catch(()=>setHealth(false));},[]);
  useEffect(()=>{
+  if(!session)return;
+  const request=new AbortController();
+  void capabilities(request.signal).then(permissions=>{
+   if(!request.signal.aborted)setCopilot({session,permissions:permissions.phase>0?permissions:null});
+  }).catch(()=>{if(!request.signal.aborted)setCopilot({session,permissions:null});});
+  return ()=>request.abort();
+ },[session]);
+ useEffect(()=>{
+  if(page==='copilot'&&session&&copilot?.session===session){
+   if(!copilotPermissions){setPage(session.role==='approver'?'approval':'investigation');return;}
+   if(!hasCopilotLocation())history.replaceState(null,'','#copilot');
+  }else if(page!=='copilot'&&hasCopilotLocation())history.replaceState(null,'',`${location.pathname}${location.search}`);
+ },[copilot,copilotPermissions,page,session]);
+ useEffect(()=>{
   if(session)void run('목록 조회',async()=>{
-   if(session.role==='approver')setPage('approval');
+   if(session.role==='approver'&&!hasCopilotLocation())setPage('approval');
    const [rows]=await Promise.all([
     loadProposals(),
     api<{assets:string[]}>('/api/v1/demo/scenarios').then(data=>setAssets(data.assets)),
@@ -416,6 +435,9 @@ function App(){
  allowed.decide=allowed.decide&&guidance?.reason==='NONE';
  allowed.reconcile=hasAction('CHECK_RECEIPT');
  const canCancel=guidance?.reason==='NONE'&&session.role==='approver'&&selected?.state==='APPROVED'&&selected.decided_by===session.user_id&&!selected.receipt_id;
+ if(page==='copilot'&&copilotPermissions)return <CopilotWorkspace account={session} capability={copilotPermissions}
+  onNavigate={setPage} onSignOut={()=>void run('로그아웃',signOut)}
+  onSessionExpired={()=>{setSession(null);clearData();setPage('investigation');}}/>;
  if(page==='approval')return <ReviewWorkspace account={session} rows={proposals} queue={reviewQueue} queueAsOf={queueAsOf}
   selected={selected} selectedId={selectedId.current} documents={selected&&hasAsset(selected)?documents:[]} audits={selected&&hasAsset(selected)?audit:[]}
   guidance={guidance} busy={busy} error={error} notice={notice} detailLoading={detailLoading} handoverReason={handoverReason}
@@ -424,7 +446,7 @@ function App(){
   comparison={selected&&hasAsset(selected)?inlineComparison:null} listHeading={proposalHeading} heading={reviewHeading} feedback={approvalFeedback}
   onQueue={chooseReviewQueue} onSelect={id=>{setError('');setNotice('');void openProposal(id).catch(e=>setError(e instanceof Error?e.message:'요청을 불러오지 못했습니다.'));}}
   onRefresh={()=>void run('상태 조회',()=>refreshProposals(selectedId.current??undefined))}
-  onNavigate={setPage} onSwitchAccount={()=>void run('계정 전환',signOut)} onDismissError={()=>setError('')}
+  onNavigate={setPage} onCopilot={copilotPermissions?()=>setPage('copilot'):undefined} onSwitchAccount={()=>void run('계정 전환',signOut)} onDismissError={()=>setError('')}
   onCopy={text=>void run('복사',async()=>{await navigator.clipboard.writeText(text);setNotice('클립보드에 복사했습니다.');})}
   onExport={()=>void run('PDF 내보내기',exportReport)}
   onCompare={()=>void run('현재 관측 비교',compareInPlace)} onTimelineCompare={()=>void run('초안 시점 비교',compareDraft)}
@@ -438,9 +460,9 @@ function App(){
   <aside className="sidebar">
    <button className="brand-button" onClick={()=>setPage('investigation')} aria-label="OpsPilot-X 근거 조사"><Brand/></button>
    <div className="workspace-switch"><span className="workspace-icon"><ReviewIcon name="layers"/></span><span>운영 검증 워크스페이스<small>{session.tenant} / {session.team}</small></span></div>
-   <nav aria-label="주 메뉴">{pages.map(item=><button key={item.id} className={`nav-item ${page===item.id?'active':''}`}
-    onClick={()=>setPage(item.id)} aria-current={page===item.id?'page':undefined}>
-    <ReviewIcon name={item.id==='investigation'?'file':item.id==='timeline'?'history':'inbox'}/>
+   <nav aria-label="주 메뉴">{pages.filter(item=>item.id!=='copilot'||copilotPermissions).map(item=><button key={item.id} className={`nav-item ${page===item.id?'active':''}`}
+    onClick={()=>setPage(item.id)} aria-label={item.id==='copilot'?item.title:undefined} aria-current={page===item.id?'page':undefined}>
+    <ReviewIcon name={item.id==='investigation'?'file':item.id==='timeline'?'history':item.id==='copilot'?'layers':'inbox'}/>
     <span>{item.title}<small>{item.en}</small></span>
    </button>)}</nav>
    <div className="sidebar-bottom"><div className="profile"><span className="avatar">{session.user_id.slice(0,2).toUpperCase()}</span>

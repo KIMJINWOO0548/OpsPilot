@@ -30,6 +30,30 @@ Pop-Location
 
 `RUN_WINDOWS.ps1`은 설치·빌드·회귀 검사 후 loopback 서버를 시작한다. Mac/Linux는 `RUN_MAC_LINUX.sh`를 사용한다. 개발 시 Vite는 `web`에서 `pnpm dev`, API는 별도 8000 서버를 사용한다. Vite 개발 프록시만 사용하며 production은 FastAPI 정적 빌드다.
 
+## 로컬 코파일럿 합성 작업공간
+
+기존 v1 DB와 분리된 새 파일을 준비한다. 아래 명령은 이미 빌드한 React 콘솔과 가상 환경을 사용한다. 두 합성 계정의 비밀번호는 각 프롬프트에 입력한다.
+
+```powershell
+$env:OPSPILOT_DB = Join-Path ([IO.Path]::GetTempPath()) ('opspilot-copilot-' + [guid]::NewGuid().ToString('N') + '.sqlite3')
+.venv/Scripts/python.exe -m opspilot_x.copilot.store prepare $env:OPSPILOT_DB
+.venv/Scripts/python.exe scripts/manage_users.py --username engineer --tenant demo --team team_a --role engineer
+.venv/Scripts/python.exe scripts/manage_users.py --username reviewer --tenant demo --team team_a --role approver
+$env:OPSPILOT_V2_PHASE = '1'
+.venv/Scripts/python.exe -m uvicorn opspilot_x.api:app --host 127.0.0.1 --port 18081 --no-proxy-headers
+```
+
+<http://127.0.0.1:18081>에서 `코파일럿`을 열고 설정·SQL 행·모의 권한 변경의 영향도를 계산한다. 관측 시점 비교와 원문은 현재 조회 권한이 있는 근거를 사용한다. Phase 1은 모의 대상에 쓰지 않는다. `OPSPILOT_V2_PHASE`를 지정하지 않은 기존 서버에서는 v1 콘솔이 기본으로 열린다. [설계와 검증 계획](superpowers/plans/2026-12-07-opspilot-copilot-v2.md)
+
+같은 합성 파일의 서버를 `OPSPILOT_V2_PHASE='2'`로 시작하면 독립 심사와 고위험 체크리스트까지 확인할 수 있다. `3`에서는 심사에 사용한 승인자 세션으로 별도 시작 요청을 제출한다. 다른 터미널은 같은 SQLite 파일을 지정해 워커를 명시적으로 실행한다.
+
+```powershell
+$env:OPSPILOT_V2_PHASE = '3'
+.venv/Scripts/python.exe -m opspilot_x.copilot.worker --db "$env:OPSPILOT_DB" --poll
+```
+
+`--once`는 워커 주기를 한 번 실행한다. 적용 시간이 저장되는 시점부터 TTL을 계산한다. 미확정 상태에서는 기존 효과 영수증을 우선 조회하고, 현재 revision이 달라지거나 원복이 회수한 권한을 재부여해야 하면 검토를 요청한다. 로컬 워커가 남아 있는 카나리와 영수증을 정리할 때까지 실행 상태를 확인한 뒤 종료한다. 적용·원복의 JSON 및 PDF는 로그인한 검토 화면에서 확인한다.
+
 ## 컨테이너
 
 ```bash
