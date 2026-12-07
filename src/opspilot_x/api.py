@@ -173,9 +173,19 @@ def _source_bytes_match(source) -> bool:
     return hashlib.sha256(source.text.encode()).hexdigest() == source.checksum
 
 
-def create_app(db_path: str | Path | None = None, *, hybrid: HybridRag | None = None) -> FastAPI:
+def create_app(db_path: str | Path | None = None, *, hybrid: HybridRag | None = None,
+               copilot_phase: int | None = None, copilot_clock=None, copilot_limits=None) -> FastAPI:
     path = str(db_path or os.getenv("OPSPILOT_DB", "./opspilot_demo.sqlite3"))
     managed_workspace = is_workspace_database(path)
+    configured_phase = str(copilot_phase) if copilot_phase is not None else os.getenv("OPSPILOT_V2_PHASE", "0")
+    phase = int(configured_phase) if configured_phase in {"1", "2", "3"} and not managed_workspace else 0
+    if phase:
+        from .copilot.store import verify_workspace
+
+        try:
+            verify_workspace(path)
+        except (OSError, ValueError, sqlite3.Error):
+            phase = 0
     app = FastAPI(title="OpsPilot-X", version="0.2.0")
     auth.initialize(path)
     initialize_evidence(path, records=[] if managed_workspace else None)
@@ -1014,6 +1024,16 @@ def create_app(db_path: str | Path | None = None, *, hybrid: HybridRag | None = 
         return {"items": search_evidence(path, actor, query=q, asset_id=asset_id,
                                          effective_at=effective_at, known_as_of=known_as_of)}
 
+    if phase:
+        from .copilot.api import mount_copilot
+        from .copilot.store import initialize_copilot
+
+        with connection() as db:
+            initialize_copilot(db, phase)
+        app.state.copilot = mount_copilot(app, connection=connection, principal=principal,
+                                         live_actor=live_actor, clock=copilot_clock or clock,
+                                         phase=phase, limits=copilot_limits,
+                                         allow_test_client=copilot_phase is not None)
     return app
 
 

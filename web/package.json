@@ -7,7 +7,7 @@
     "dev": "vite --host 127.0.0.1",
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
-    "test": "node --experimental-strip-types --test src/helpers.test.ts"
+    "test": "node --experimental-strip-types --test src/helpers.test.ts src/copilot.test.ts"
   },
   "dependencies": {
     "react": "19.3.1",
