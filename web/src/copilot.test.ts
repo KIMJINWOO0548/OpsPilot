@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 // @ts-expect-error Node's built-in runner does not require browser type declarations.
 import test from 'node:test';
-import {countText, createRequestScope, canRefreshDetail, retryableWrite} from './copilot-api.ts';
+import {countText, createRequestScope, canRefreshDetail, executionNeedsRefresh, retryableWrite, reviewActionAvailable, reviewBinding, type DryRun} from './copilot-api.ts';
 
 test('ignores detail and citation results after selection or session changes', () => {
   const scope = createRequestScope();
@@ -42,4 +42,21 @@ test('retries a write with the same input key and uses a new key for edited inpu
   const first = retryableWrite(null, {reason: '등록'});
   assert.equal(retryableWrite(first, {reason: '등록'}).key, first.key);
   assert.notEqual(retryableWrite(first, {reason: '수정'}).key, first.key);
+});
+
+test('a recorded high-risk check uses the server review binding and cannot enable approval locally', () => {
+  const detail = {requestRevision: 1, reviewVersion: 3,
+    dryRun: {simulationId: 'dry-run', simulationDigest: 'digest'} as DryRun, allowedActions: ['CHECKLIST']};
+  assert.deepEqual(reviewBinding(detail), {
+    requestRevision: 1, reviewVersion: 3, simulationId: 'dry-run', simulationDigest: 'digest',
+  });
+  assert.equal(reviewActionAvailable(detail, 'APPROVE_WITH_CONDITIONS'), false);
+  assert.equal(reviewActionAvailable({...detail, allowedActions: ['APPROVE_WITH_CONDITIONS']}, 'APPROVE_WITH_CONDITIONS'), true);
+  assert.equal(reviewActionAvailable({...detail, dryRun: null}, 'CHECKLIST'), false);
+});
+
+test('execution status still refreshes until the final receipt PDF is ready', () => {
+  assert.equal(executionNeedsRefresh({state: 'CANARY_ACTIVE', receipts: []}), true);
+  assert.equal(executionNeedsRefresh({state: 'ROLLED_BACK', receipts: [{id: 'receipt', kind: 'ROLLBACK', reportStatus: 'PENDING'}]}), true);
+  assert.equal(executionNeedsRefresh({state: 'ROLLED_BACK', receipts: [{id: 'receipt', kind: 'ROLLBACK', reportStatus: 'READY'}]}), false);
 });

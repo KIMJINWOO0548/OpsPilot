@@ -81,7 +81,7 @@ type Props = {
   listHeading: RefObject<HTMLHeadingElement | null>; heading: RefObject<HTMLHeadingElement | null>;
   feedback: RefObject<HTMLDivElement | null>;
   onQueue: (value: ReviewQueue) => void; onSelect: (id: string) => void; onRefresh: () => void;
-  onNavigate: (page: 'investigation' | 'timeline') => void; onSwitchAccount: () => void;
+  onNavigate: (page: 'investigation' | 'timeline') => void; onCopilot?: () => void; onSwitchAccount: () => void;
   onDismissError: () => void; onCopy: (text: string) => void; onExport: () => void;
   onCompare: () => void; onTimelineCompare: () => void; onReinvestigate: () => void;
   onDecision: (decision: 'approve' | 'reject' | 'cancel') => void; onIssue: () => void;
@@ -168,6 +168,7 @@ export function ReviewWorkspace(props: Props) {
       <div className="review-side-footer"><nav className="review-nav" aria-label="워크스페이스">
         <button type="button" disabled={!!props.busy} onClick={() => props.onNavigate('investigation')}><ReviewIcon name="file"/>근거 조사</button>
         <button type="button" disabled={!!props.busy} onClick={() => props.onNavigate('timeline')}><ReviewIcon name="history"/>근거 타임라인</button>
+        {props.onCopilot && <button type="button" onClick={props.onCopilot}><ReviewIcon name="layers"/>코파일럿</button>}
       </nav></div>
     </aside>
 

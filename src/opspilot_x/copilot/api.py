@@ -169,7 +169,7 @@ class CopilotContext:
             return None
         return result
 
-    def detail(self, db, actor, request):
+    def detail(self, db, actor, request, http=None):
         result = self.visible_result(db, actor, request)
         detached = request["latest_simulation_id"] is not None and result is None
         allowed = ["RUN_DRY_RUN"] if request["state"] == "REVIEW_PENDING" else []
@@ -178,7 +178,7 @@ class CopilotContext:
         )
         if result and self.now() >= result.validUntil:
             reasons.append("SIMULATION_EXPIRED")
-        return {
+        detail = {
             **request_head(request),
             "dryRun": result,
             "dryRunStatus": "REVIEW_REFRESH_REQUIRED"
@@ -194,6 +194,11 @@ class CopilotContext:
             "allowedActions": allowed,
             "reasonCodes": reasons,
         }
+        if self.phase >= 2:
+            from .review import review_detail
+
+            return review_detail(self, db, actor, request, detail, http)
+        return detail
 
 
 def request_head(row: sqlite3.Row) -> dict:
@@ -244,11 +249,20 @@ def mount_copilot(
 
     @router.get("/capabilities")
     def capabilities(http: Request, actor: Actor = Depends(principal)):
-        with context.read(http, actor):
+        with context.read(http, actor) as (_, current):
+            enabled = (
+                ["CREATE_REQUEST", "RUN_DRY_RUN"]
+                if current.role in ("engineer", "approver")
+                else []
+            )
+            if phase >= 2 and current.role == "approver":
+                enabled.append("REVIEW")
+            if phase == 3 and current.role == "approver":
+                enabled.append("START_EXECUTION")
             return {
                 "phase": phase,
                 "version": POLICY_VERSION,
-                "enabledActions": ["CREATE_REQUEST", "RUN_DRY_RUN"],
+                "enabledActions": enabled,
             }
 
     @router.get("/catalog")
@@ -301,7 +315,7 @@ def mount_copilot(
                 record_idempotency(
                     db, current, "REGISTER", "", idempotency_key, input_digest, row["id"]
                 )
-            return context.detail(db, current, row)
+            return context.detail(db, current, row, http)
 
     @router.get("/change-requests")
     def list_changes(
@@ -338,7 +352,7 @@ def mount_copilot(
     @router.get("/change-requests/{request_id}")
     def get_change(request_id: str, http: Request, actor: Actor = Depends(principal)):
         with context.read(http, actor) as (db, current):
-            return context.detail(db, current, context.request(db, current, request_id))
+            return context.detail(db, current, context.request(db, current, request_id), http)
 
     @router.post("/change-requests/{request_id}/dry-runs", status_code=201)
     def dry_run(
@@ -434,26 +448,55 @@ def mount_copilot(
             row = context.request(db, current, request_id)
             result = context.visible_result(db, current, row)
             if result is not None:
-                for scenario in result.scenarioFindings:
-                    for pin in scenario.pins:
-                        if pin.pinId != source_pin:
-                            continue
-                        for item in authorized_evidence(
-                            "",
-                            current,
-                            request_spec(row).assetId,
-                            result.clocks.knownAsOf,
-                            connection=db,
-                            evidence_id=pin.evidenceId,
+                candidates = [
+                    (pin, result.clocks.knownAsOf)
+                    for scenario in result.scenarioFindings
+                    for pin in scenario.pins
+                    if pin.pinId == source_pin
+                ]
+                if not candidates and phase >= 2:
+                    from .review import inspect_review
+
+                    now = context.now()
+                    try:
+                        risk = inspect_review(context, db, current, row, result, now).risk
+                    except CopilotError:
+                        risk = None
+                    if risk is not None:
+                        candidates = [
+                            (item.pin, now)
+                            for item in risk.keyEvidence
+                            if item.pin is not None and item.pin.pinId == source_pin
+                        ]
+                for pin, cutoff in candidates[:1]:
+                    for item in authorized_evidence(
+                        "",
+                        current,
+                        request_spec(row).assetId,
+                        cutoff,
+                        connection=db,
+                        evidence_id=pin.evidenceId,
+                    ):
+                        if (
+                            item.source_version == pin.sourceVersion
+                            and item.checksum == pin.checksum
+                            and hashlib.sha256(item.text.encode("utf-8")).hexdigest()
+                            == pin.checksum
                         ):
-                            if (
-                                item.source_version == pin.sourceVersion
-                                and item.checksum == pin.checksum
-                                and hashlib.sha256(item.text.encode("utf-8")).hexdigest()
-                                == pin.checksum
-                            ):
-                                return {**pin.model_dump(mode="json"), "text": item.text}
+                            return {**pin.model_dump(mode="json"), "text": item.text}
             raise CopilotError(404, "NOT_FOUND", "Source not found")
 
+    if phase >= 2:
+        from .review import initialize_review, mount_review
+
+        with connection() as db:
+            initialize_review(db)
+        mount_review(router, context)
+    if phase >= 3:
+        from .execution import initialize_execution, mount_execution
+
+        with connection() as db:
+            initialize_execution(db)
+        mount_execution(router, context)
     app.include_router(router)
     return context

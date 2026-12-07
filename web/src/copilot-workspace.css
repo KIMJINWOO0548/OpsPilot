@@ -9,6 +9,7 @@
 .copilot-shell :focus-visible { outline: 2px solid var(--text-primary); outline-offset: 3px; }
 .copilot-shell ::selection { background: #e4e4e7; color: var(--text-primary); }
 .copilot-shell .review-mono { font-family: var(--review-mono-font); font-variant-numeric: tabular-nums; }
+.copilot-shell .skip:not(:focus) { clip-path: inset(50%); }
 
 .copilot-topbar {
   min-height: 49px;
@@ -139,6 +140,34 @@
 .copilot-source mark { background: #fef3c7; color: var(--text-primary); }
 .copilot-observed-add { color: #166534; }
 .copilot-observed-remove { color: #991b1b; }
+.copilot-tag[data-risk-level="High"] { color: #991b1b; border-color: #fecaca; background: #fef2f2; }
+.copilot-tag[data-risk-level="Medium"] { color: #92400e; border-color: #fde68a; background: #fffbeb; }
+.copilot-review-evidence { margin: 0 0 14px; padding-left: 19px; }
+.copilot-review-evidence li + li { margin-top: 4px; }
+.copilot-review-form, .copilot-checklist { margin-top: 12px; }
+.copilot-review-form fieldset, .copilot-checklist { border: 1px solid var(--border-default); border-radius: 8px; padding: 10px 12px 12px; min-width: 0; }
+.copilot-review-form legend, .copilot-checklist legend { padding: 0 4px; font-weight: 650; }
+.copilot-checklist label { display: flex; align-items: center; min-height: 34px; gap: 8px; }
+.copilot-checklist input { margin: 0; width: 16px; min-height: 16px; }
+.copilot-condition-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.copilot-review-actions { margin-top: 14px; }
+.copilot-review-actions details { border-top: 1px solid var(--border-default); padding: 7px 0; }
+.copilot-review-actions summary { font-size: 13px; color: var(--text-primary); padding: 5px 0; }
+.copilot-approval { border-top: 1px solid var(--border-default); padding-top: 10px; }
+.copilot-execution-status { margin-bottom: 12px; }
+.copilot-receipts { list-style: none; margin: 13px 0 0; padding: 0; }
+.copilot-receipts > li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  border-top: 1px solid var(--border-default);
+  padding: 10px 0 6px;
+}
+.copilot-receipts code { display: block; color: var(--text-secondary); }
+.copilot-receipt-actions { display: flex; align-items: center; flex-wrap: wrap; }
+.copilot-receipt-detail { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-default); }
 
 @media (max-width: 760px) {
   .copilot-layout { grid-template-columns: 1fr; }
@@ -146,6 +175,7 @@
   .copilot-topbar { padding-inline: 16px; gap: 4px 10px; }
   .copilot-topbar nav { order: 3; width: 100%; }
   .copilot-topbar > button:last-child { margin-left: auto; }
+  .copilot-condition-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 440px) {

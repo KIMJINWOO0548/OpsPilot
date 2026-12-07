@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 from collections import Counter, defaultdict, deque
 from dataclasses import asdict, dataclass
@@ -41,6 +42,7 @@ class ImpactSnapshot:
     edges: tuple[tuple[str, str], ...]
     evidence: tuple[Evidence, ...]
     history: HistorySummary
+    topology_digest: str
     scope_digest: str
     truncated: bool
 
@@ -55,7 +57,9 @@ def _policy_evidence(db, actor, spec, known_as_of) -> tuple[Evidence, ...]:
             known_as_of,
             connection=db,
         )
-        if evidence.claim_key in spec.claimKeys and actor.role in evidence.readable_roles
+        if evidence.claim_key in spec.claimKeys
+        and actor.role in evidence.readable_roles
+        and hashlib.sha256(evidence.text.encode("utf-8")).hexdigest() == evidence.checksum
     )
 
 
@@ -82,11 +86,11 @@ def load_impact_snapshot(
             params,
         )
     )
-    edges = tuple(
-        (row[0], row[1])
+    edge_versions = tuple(
+        (row[0], row[1], row[2])
         for row in db.execute(
             "WITH visible AS (" + VISIBLE_NODES + ") "
-            "SELECT DISTINCT e.source_ref,e.target_ref FROM v2_mock_edges e "
+            "SELECT e.source_ref,e.target_ref,MAX(e.revision) FROM v2_mock_edges e "
             "JOIN visible s ON e.source_ref=s.ref AND s.version_rank=1 "
             "JOIN visible t ON e.target_ref=t.ref AND t.version_rank=1 "
             "WHERE e.tenant=:tenant AND e.team=:team AND e.recorded_at<=:known "
@@ -95,7 +99,7 @@ def load_impact_snapshot(
             "AND EXISTS (SELECT 1 FROM json_each((SELECT acl.roles FROM v2_mock_edges AS acl "
             "WHERE acl.tenant=e.tenant AND acl.team=e.team AND acl.source_ref=e.source_ref "
             "AND acl.target_ref=e.target_ref ORDER BY acl.revision DESC LIMIT 1)) WHERE value=:role) "
-            "ORDER BY e.source_ref,e.target_ref LIMIT :edge_limit",
+            "GROUP BY e.source_ref,e.target_ref ORDER BY e.source_ref,e.target_ref LIMIT :edge_limit",
             params,
         )
     )
@@ -127,13 +131,18 @@ def load_impact_snapshot(
         }
         for e in evidence
     ]
+    topology = digest(
+        {
+            "target": asdict(target),
+            "nodes": [asdict(node) for node in nodes],
+            "edgeVersions": edge_versions,
+        }
+    )
     scope = digest(
         {
             "clocks": clocks.model_dump(mode="json"),
             "spec": spec.model_dump(mode="json"),
-            "target": asdict(target),
-            "nodes": [asdict(node) for node in nodes],
-            "edges": edges,
+            "topology": topology,
             "history": history.model_dump(),
             "evidence": evidence_projection,
         }
@@ -143,11 +152,12 @@ def load_impact_snapshot(
         clocks,
         target,
         nodes,
-        edges,
+        tuple((source, target) for source, target, _ in edge_versions),
         evidence,
         history,
+        topology,
         scope,
-        len(nodes) > limits.maxNodes or len(edges) > limits.maxEdges,
+        len(nodes) > limits.maxNodes or len(edge_versions) > limits.maxEdges,
     )
 
 
@@ -293,13 +303,19 @@ def dry_run_expiry(
 
 def _impact_count(unit, count, snapshot: ImpactSnapshot, known: bool) -> ImpactCount:
     if not known:
-        return ImpactCount(unit=unit, value=None, estimateKind="UNKNOWN",
-                           methodId="authorized-dependency-closure")
+        return ImpactCount(
+            unit=unit, value=None, estimateKind="UNKNOWN", methodId="authorized-dependency-closure"
+        )
     if unit == "jobs" and snapshot.clocks.effectiveAt > snapshot.clocks.knownAsOf:
-        return ImpactCount(unit=unit, value=count, estimateKind="ESTIMATE",
-                           methodId="projected-authorized-jobs")
-    return ImpactCount(unit=unit, value=count, estimateKind="EXACT_IN_SNAPSHOT",
-                       methodId="authorized-dependency-closure")
+        return ImpactCount(
+            unit=unit, value=count, estimateKind="ESTIMATE", methodId="projected-authorized-jobs"
+        )
+    return ImpactCount(
+        unit=unit,
+        value=count,
+        estimateKind="EXACT_IN_SNAPSHOT",
+        methodId="authorized-dependency-closure",
+    )
 
 
 def compute_dry_run(

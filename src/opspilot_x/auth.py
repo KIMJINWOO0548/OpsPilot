@@ -1,5 +1,6 @@
 """Local account credentials and revocable opaque sessions; no identity provider."""
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 import hashlib
 import hmac
 import secrets
@@ -114,6 +115,34 @@ def session_in(db, token):
         return None
     row = db.execute('SELECT u.user_id,u.tenant,u.team,u.role,s.csrf_token FROM sessions s JOIN users u ON s.username=u.username WHERE token_hash=? AND expires_at>? AND u.disabled=0', (token_hash(token), time.time())).fetchone()
     return dict(row) if row else None
+
+
+@dataclass(frozen=True)
+class SessionIdentity:
+    """Server-internal session and account version used by local review and queued work."""
+
+    reference: str
+    actor: Actor
+    account_generation: int
+
+
+def session_identity_by_reference(db, reference: str) -> SessionIdentity | None:
+    row = db.execute(
+        "SELECT u.user_id,u.tenant,u.team,u.role,u.session_version "
+        "FROM sessions s JOIN users u ON s.username=u.username "
+        "WHERE s.token_hash=? AND s.expires_at>? AND u.disabled=0",
+        (reference, time.time()),
+    ).fetchone()
+    if row is None:
+        return None
+    return SessionIdentity(reference, Actor(user_id=row[0], tenant=row[1], team=row[2], role=row[3]),
+                           row[4])
+
+
+def session_identity(db, token: str | None) -> SessionIdentity | None:
+    if not token or len(token) > 256:
+        return None
+    return session_identity_by_reference(db, token_hash(token))
 
 
 def logout(path, token):

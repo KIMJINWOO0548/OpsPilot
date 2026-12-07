@@ -461,7 +461,7 @@ function App(){
    <button className="brand-button" onClick={()=>setPage('investigation')} aria-label="OpsPilot-X 근거 조사"><Brand/></button>
    <div className="workspace-switch"><span className="workspace-icon"><ReviewIcon name="layers"/></span><span>운영 검증 워크스페이스<small>{session.tenant} / {session.team}</small></span></div>
    <nav aria-label="주 메뉴">{pages.filter(item=>item.id!=='copilot'||copilotPermissions).map(item=><button key={item.id} className={`nav-item ${page===item.id?'active':''}`}
-    onClick={()=>setPage(item.id)} aria-current={page===item.id?'page':undefined}>
+    onClick={()=>setPage(item.id)} aria-label={item.id==='copilot'?item.title:undefined} aria-current={page===item.id?'page':undefined}>
     <ReviewIcon name={item.id==='investigation'?'file':item.id==='timeline'?'history':item.id==='copilot'?'layers':'inbox'}/>
     <span>{item.title}<small>{item.en}</small></span>
    </button>)}</nav>

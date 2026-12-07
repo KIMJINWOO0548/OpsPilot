@@ -1,10 +1,12 @@
 import {useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent} from 'react';
 import {actionLabel, formatTime, kstInput, label, reasonLabel, toIso} from './helpers';
 import {ReviewIcon} from './review-icons';
+import {CopilotReview} from './copilot-review';
+import {CopilotExecution} from './copilot-execution';
 import {
-  canRefreshDetail, copilotClient, CopilotApiError, countText, createRequestScope, retryableWrite,
+  canRefreshDetail, copilotClient, CopilotApiError, countText, createRequestScope, retryableWrite, reviewBinding,
   type Capabilities, type ChangeInput, type Comparison, type CopilotDetail, type CopilotRow,
-  type DryRun, type Operation, type Source, type SourcePin, type WriteAttempt,
+  type DryRun, type Operation, type ReviewCommand, type Source, type SourcePin, type WriteAttempt,
 } from './copilot-api';
 import './copilot-workspace.css';
 
@@ -27,6 +29,7 @@ const reviewReasons: Record<string, string> = {
   EIE_REVIEW_REQUIRED: '선택한 시점의 유효 규정을 확인하세요.',
   IMPACT_BUDGET_EXCEEDED: '계산 범위를 초과해 일부 영향이 미확인입니다.',
   REVIEW_REFRESH_REQUIRED: '현재 열람 범위에서 영향도를 다시 계산하세요.',
+  SIMULATION_EXPIRED: '저장된 영향도 결과가 만료되었습니다. 현재 시점에서 새 요청을 검토하세요.',
   SIMULATED_CONFLICT: '변경을 가정한 상태에서 규정 충돌 가능성을 확인했습니다.',
   UNKNOWN_TARGET_VALUE: '대상 값을 확인할 수 없어 효과를 계산하지 못했습니다.',
 };
@@ -119,7 +122,7 @@ function Impact({result, onSource}: {result: DryRun; onSource: (event: MouseEven
         <p>{stateLabel(finding.baselineState)} → {stateLabel(finding.state)} · {finding.assumption}</p>
         <p className="copilot-note">{reasonLabel(finding.reason)}</p>
         {finding.pins.map(pin => <button key={pin.pinId} className="copilot-quiet" type="button"
-          onClick={event => onSource(event, pin)} aria-label={`원문 열기 ${pin.sourceId}`}>
+          onClick={event => onSource(event, pin)} aria-label={`원문 열기 ${pin.sourceId} · v${pin.sourceVersion}`}>
           <ReviewIcon name="file" size={15}/>{pin.sourceId} · v{pin.sourceVersion}
         </button>)}
       </li>)}</ul>
@@ -155,8 +158,10 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
   const selected = useRef<string | null>(null);
   const sourceTrigger = useRef<HTMLButtonElement>(null);
   const sourceHeading = useRef<HTMLHeadingElement>(null);
+  const content = useRef<HTMLElement>(null);
   const createAttempt = useRef<WriteAttempt | null>(null);
   const dryAttempt = useRef<WriteAttempt | null>(null);
+  const reviewAttempt = useRef<WriteAttempt | null>(null);
   const global = useMemo(createRequestScope, []);
   const local = useMemo(createRequestScope, []);
   const client = useMemo(() => copilotClient(account.csrf_token), [account.csrf_token]);
@@ -200,6 +205,7 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
       setWriting(false);
       setDetail(null);
       dryAttempt.current = null;
+      reviewAttempt.current = null;
       history.replaceState(null, '', `#copilot/${encodeURIComponent(id)}`);
     }
     selected.current = id;
@@ -225,9 +231,18 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
       if (request.current()) setCatalog(result.items);
     }).catch(cause => { if (request.current()) failure(cause); });
     void loadList();
-    const initial = requestFromUrl();
-    if (initial) void open(initial);
-    return () => { global.reset(); local.reset(); };
+    const selectFromUrl = () => {
+      const id = requestFromUrl();
+      if (id && id !== selected.current) void open(id);
+    };
+    selectFromUrl();
+    window.addEventListener('hashchange', selectFromUrl);
+    return () => {
+      window.removeEventListener('hashchange', selectFromUrl);
+      selected.current = null;
+      global.reset();
+      local.reset();
+    };
   }, [client, global, local]);
 
   useEffect(() => {
@@ -305,6 +320,38 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
     } catch (cause) { if (request.current()) failure(cause, true); }
   }
 
+  async function review(command: ReviewCommand) {
+    if (!detail || writing || loading) return;
+    const binding = reviewBinding(detail);
+    if (!binding) return;
+    const {id} = detail;
+    const request = local.begin('review');
+    const attempt = retryableWrite(reviewAttempt.current, {id, binding, command});
+    reviewAttempt.current = attempt;
+    setWriting(true);
+    setError('');
+    setStatus('');
+    try {
+      const next = await client.review(id, binding, command, attempt.key, request.signal);
+      if (!request.current() || selected.current !== next.id) return;
+      reviewAttempt.current = null;
+      local.cancel('source');
+      local.cancel('comparison');
+      setSource(null);
+      setComparison(null);
+      setDetail(old => old && canRefreshDetail(old, next) ? next : old);
+      setStatus(command.path === 'checklist' ? '검토 확인을 기록했습니다.' : '독립 검토 기록을 저장했습니다.');
+      void loadList();
+    } catch (cause) {
+      if (!request.current()) return;
+      if (cause instanceof CopilotApiError && cause.status === 409) {
+        reviewAttempt.current = null;
+        await open(id, true);
+      }
+      if (request.current()) failure(cause, true);
+    } finally { if (request.current()) setWriting(false); }
+  }
+
   function closeSource() {
     local.cancel('source');
     setSource(null);
@@ -327,7 +374,10 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
   const canCreate = account.role !== 'viewer' && capability.enabledActions.includes('CREATE_REQUEST');
   const canCalculate = detail?.allowedActions.includes('RUN_DRY_RUN');
   return <div className="copilot-shell">
-    <a className="skip" href="#copilot-content">본문으로 이동</a>
+    <a className="skip" href="#copilot-content" onClick={event => {
+      event.preventDefault();
+      content.current?.focus();
+    }}>본문으로 이동</a>
     <header className="copilot-topbar">
       <button type="button" className="copilot-brand copilot-quiet" onClick={() => onNavigate('investigation')} aria-label="OpsPilot-X 근거 조사">
         <ReviewIcon name="layers"/>OpsPilot-X
@@ -339,7 +389,7 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
       </nav>
       <button type="button" className="copilot-quiet" onClick={onSignOut}><ReviewIcon name="logout" size={15}/>로그아웃</button>
     </header>
-    <main id="copilot-content" className="copilot-content" tabIndex={-1}>
+    <main ref={content} id="copilot-content" className="copilot-content" tabIndex={-1}>
       <header className="copilot-title"><div><h1>운영 코파일럿</h1><p>{account.tenant} / {account.team} · 로컬 모의 검토</p></div>
         {canCreate && <button type="button" className="copilot-primary" aria-expanded={editing} onClick={() => setEditing(value => !value)}>
           {editing ? '등록 닫기' : '새 변경 요청'}
@@ -388,6 +438,10 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
                 {detail.reasonCodes.flatMap(code => reviewReasons[code] ? [<li key={code}>{reviewReasons[code]}</li>] : [])}
               </ul>}
             </section>
+            {capability.phase >= 2 && <CopilotReview detail={detail} phase={capability.phase} busy={writing || loading}
+              onCommand={command => void review(command)} onSource={(event, pin) => void openSource(event, pin)}/>}
+            {capability.phase >= 3 && <CopilotExecution key={detail.id} detail={detail} client={client} busy={writing || loading}
+              onRefreshDetail={id => {void open(id, true); void loadList();}} onAccessLost={cause => failure(cause, true)}/>}
             {detail.dryRun && <Impact result={detail.dryRun} onSource={(event, pin) => void openSource(event, pin)}/>}
             {source && <section className="copilot-card" aria-labelledby="copilot-source-heading" onKeyDown={event => {if (event.key === 'Escape') closeSource();}}>
               <header className="copilot-card-heading"><h2 ref={sourceHeading} tabIndex={-1} id="copilot-source-heading">원문 발췌</h2>

@@ -53,6 +53,79 @@ export type DryRun = {
 };
 
 export type CopilotRow = {id: string; state: string; createdAt: string; spec: ChangeSpec};
+export type RiskAssessment = {
+  riskLevel: 'Low' | 'Medium' | 'High';
+  recommendation: 'APPROVE' | 'APPROVE_WITH_CONDITIONS' | 'HOLD';
+  keyEvidence: {reasonCode: string; description: string; pin: SourcePin | null}[];
+  reasonCodes: string[];
+  requiredConditions: string[];
+  reviewGate: string;
+  policyVersion: string;
+};
+
+export type ReviewConditions = {
+  activeTtlSeconds: number;
+  observationWindowSeconds: number;
+  observationTimeoutSeconds: number;
+  minimumSamples: number;
+  errorThresholdBps: number | null;
+  conflictThreshold: number | null;
+};
+
+export type ReviewBinding = {
+  requestRevision: number;
+  reviewVersion: number;
+  simulationId: string;
+  simulationDigest: string;
+};
+
+export type ReviewCommand =
+  | {path: 'checklist'; payload: {checklistDefinitionId: string; itemId: string}}
+  | {path: 'decision'; payload: {action: 'APPROVE'}}
+  | {path: 'decision'; payload: {action: 'APPROVE_WITH_CONDITIONS'; conditions: ReviewConditions}}
+  | {path: 'decision'; payload: {action: 'REJECT' | 'DEFER'; reason: string}}
+  | {path: 'handover'; payload: {assigneeRef: string; reason: string}}
+  | {path: 'cancel' | 'reopen'; payload: {reason: string}};
+
+export type Approval = {
+  id: string;
+  action: 'APPROVE' | 'APPROVE_WITH_CONDITIONS';
+  approvalDigest: string;
+  reviewedVersion: number;
+  reviewVersion: number;
+  approverRef: string;
+  createdAt: string;
+  expiresAt: string;
+  conditions: ReviewConditions;
+};
+
+export type PinnedApproval = Pick<Approval, 'id' | 'approvalDigest' | 'reviewVersion'>;
+export type ReceiptSummary = {id: string; kind: 'APPLY' | 'ROLLBACK'; reportStatus: 'PENDING' | 'READY' | 'FAILED'};
+export type Execution = {
+  executionId: string;
+  approvalId: string;
+  requestId: string;
+  state: string;
+  revision: number;
+  createdAt: string;
+  activatedAt: string | null;
+  reason: string | null;
+  conditions: ReviewConditions | null;
+  receipts: ReceiptSummary[];
+};
+
+export type Receipt = {
+  receiptId: string;
+  executionId: string;
+  kind: ReceiptSummary['kind'];
+  occurredAt: string;
+  recordedAt: string;
+  actorRef: string;
+  inputDigest: string;
+  previousRevision: number;
+  resultingRevision: number;
+};
+
 export type CopilotDetail = CopilotRow & {
   effectiveAt: string;
   knownAsOf: string;
@@ -63,6 +136,11 @@ export type CopilotDetail = CopilotRow & {
   reviewGate: string;
   allowedActions: string[];
   reasonCodes: string[];
+  riskAssessment?: RiskAssessment | null;
+  checklist?: {definitionId: string; items: {id: string; confirmed: boolean}[]};
+  approval?: Approval | null;
+  assigneeRef?: string | null;
+  executionId?: string | null;
 };
 
 type ObservedCitation = {evidence_id: string; source_id: string; source_version: number | string; locator: string};
@@ -77,11 +155,30 @@ export type Comparison = {items: {
 
 export class CopilotApiError extends Error {
   readonly status: number;
+  readonly code: string | null;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, code: string | null = null) {
     super(message);
     this.status = status;
+    this.code = code;
   }
+}
+
+const errors: Record<number, string> = {
+  401: '세션이 만료되었습니다. 다시 로그인하세요.',
+  403: '현재 계정으로 이 작업을 수행할 수 없습니다.',
+  404: '현재 열람할 수 없는 요청 또는 근거입니다.',
+  409: '저장 상태가 바뀌었습니다. 최신 상태를 다시 열었습니다.',
+  422: '변경 조건과 관측 시점을 확인하세요.',
+};
+
+function apiError(status: number, data: unknown) {
+  const detail = data && typeof data === 'object' && 'detail' in data ? data.detail : null;
+  const code = detail && typeof detail === 'object' && 'code' in detail && typeof detail.code === 'string' ? detail.code : null;
+  const message = code === 'REPORT_NOT_READY' ? 'PDF를 준비하고 있습니다.' :
+    code === 'RECEIPT_UNVERIFIED' ? '영수증의 저장 기록을 검증할 수 없습니다.' :
+      errors[status] ?? '서버 응답을 확인할 수 없습니다. 다시 조회하세요.';
+  return new CopilotApiError(status, message, code);
 }
 
 async function read<T>(path: string, signal: AbortSignal, csrfToken: string, write?: {key: string; body: unknown}) {
@@ -99,14 +196,7 @@ async function read<T>(path: string, signal: AbortSignal, csrfToken: string, wri
   });
   const data = await response.json().catch(() => null);
   if (response.ok && data !== null) return data as T;
-  const message = ({
-    401: '세션이 만료되었습니다. 다시 로그인하세요.',
-    403: '현재 계정으로 이 작업을 수행할 수 없습니다.',
-    404: '현재 열람할 수 없는 요청 또는 근거입니다.',
-    409: '저장 상태가 바뀌었습니다. 최신 상태를 다시 열었습니다.',
-    422: '변경 조건과 관측 시점을 확인하세요.',
-  } as Record<number, string>)[response.status] ?? '서버 응답을 확인할 수 없습니다. 다시 조회하세요.';
-  throw new CopilotApiError(response.status, message);
+  throw apiError(response.status, data);
 }
 
 export function capabilities(signal: AbortSignal) {
@@ -116,6 +206,8 @@ export function capabilities(signal: AbortSignal) {
 export function copilotClient(csrfToken: string) {
   const collection = '/change-requests';
   const route = (id: string) => `${collection}/${encodeURIComponent(id)}`;
+  const executionRoute = (id: string) => `/executions/${encodeURIComponent(id)}`;
+  const receiptRoute = (id: string, receiptId: string) => `${executionRoute(id)}/receipts/${encodeURIComponent(receiptId)}`;
   const get = <T>(path: string, signal: AbortSignal) => read<T>(path, signal, csrfToken);
   const post = <T>(path: string, body: unknown, key: string, signal: AbortSignal) => (
     read<T>(path, signal, csrfToken, {body, key})
@@ -136,6 +228,23 @@ export function copilotClient(csrfToken: string) {
     comparison: (id: string, knownAsOf: string, signal: AbortSignal) => (
       get<Comparison>(`${route(id)}/comparison?${new URLSearchParams({knownAsOf})}`, signal)
     ),
+    review: (id: string, binding: ReviewBinding, command: ReviewCommand, key: string, signal: AbortSignal) => (
+      post<CopilotDetail>(`${route(id)}/${command.path}`, {...binding, ...command.payload}, key, signal)
+    ),
+    startExecution: (id: string, approval: PinnedApproval, key: string, signal: AbortSignal) => (
+      post<Execution>(`${route(id)}/executions`, {
+        approvalId: approval.id, reviewVersion: approval.reviewVersion, approvalDigest: approval.approvalDigest,
+      }, key, signal)
+    ),
+    execution: (id: string, signal: AbortSignal) => get<Execution>(executionRoute(id), signal),
+    receipt: (id: string, receiptId: string, signal: AbortSignal) => get<Receipt>(receiptRoute(id, receiptId), signal),
+    async receiptPdf(id: string, receiptId: string, signal: AbortSignal) {
+      const response = await fetch(`${root}${receiptRoute(id, receiptId)}/pdf`, {signal, credentials: 'same-origin', cache: 'no-store'});
+      if (!response.ok || !response.headers.get('Content-Type')?.toLowerCase().startsWith('application/pdf')) {
+        throw apiError(response.status, await response.json().catch(() => null));
+      }
+      return response.blob();
+    },
   };
 }
 
@@ -166,6 +275,21 @@ type DetailRevision = Pick<CopilotDetail, 'id' | 'requestRevision' | 'reviewVers
 
 export function canRefreshDetail(current: DetailRevision, next: DetailRevision) {
   return current.id === next.id && next.requestRevision >= current.requestRevision && next.reviewVersion >= current.reviewVersion;
+}
+
+export function reviewBinding(detail: Pick<CopilotDetail, 'requestRevision' | 'reviewVersion' | 'dryRun'>): ReviewBinding | null {
+  if (!detail.dryRun) return null;
+  const {simulationId, simulationDigest} = detail.dryRun;
+  return {requestRevision: detail.requestRevision, reviewVersion: detail.reviewVersion, simulationId, simulationDigest};
+}
+
+export function reviewActionAvailable(detail: Pick<CopilotDetail, 'allowedActions' | 'requestRevision' | 'reviewVersion' | 'dryRun'>, action: string) {
+  return !!reviewBinding(detail) && detail.allowedActions.includes(action);
+}
+
+export function executionNeedsRefresh(execution: Pick<Execution, 'state' | 'receipts'>) {
+  return !['ROLLED_BACK', 'NEEDS_REVIEW', 'CANCELED'].includes(execution.state) ||
+    execution.receipts.some(receipt => receipt.reportStatus === 'PENDING');
 }
 
 export type WriteAttempt = {payload: string; key: string};

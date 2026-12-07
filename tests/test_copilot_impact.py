@@ -94,6 +94,15 @@ def test_registered_changes_count_without_target_writes(tmp_path):
         assert impact_count(config, "settings")["estimateKind"] == "EXACT_IN_SNAPSHOT"
         assert diff_entry(config, CONFIG_TARGET)["before"] == {"minutes": 30}
         assert diff_entry(config, CONFIG_TARGET)["after"] == {"minutes": 20}
+        projected_setting = register(
+            client,
+            change_spec(effectiveAt=(NOW + timedelta(hours=1)).isoformat()),
+            key="project-settings",
+        )
+        projected = dry_run(client, projected_setting["id"])
+        assert impact_count(projected, "jobs")["value"] == 2
+        assert impact_count(projected, "jobs")["estimateKind"] == "ESTIMATE"
+        assert impact_count(projected, "settings")["estimateKind"] == "EXACT_IN_SNAPSHOT"
         changed_setting = register(
             client, change_spec(params={"minutes": 35}), key="simulate-conflict"
         )
