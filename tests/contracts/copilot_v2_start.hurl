@@ -55,6 +55,7 @@ simulationId: jsonpath "$.dryRun.simulationId"
 simulationDigest: jsonpath "$.dryRun.simulationDigest"
 [Asserts]
 jsonpath "$.riskAssessment.recommendation" == "APPROVE_WITH_CONDITIONS"
+jsonpath "$.requesterRef" == "{{author}}"
 
 POST {{baseUrl}}/api/v2/change-requests/{{changeId}}/decision
 Content-Type: application/json
@@ -81,6 +82,7 @@ approvalDigest: jsonpath "$.approval.approvalDigest"
 decisionVersion: jsonpath "$.approval.reviewVersion"
 [Asserts]
 jsonpath "$.state" == "APPROVED"
+jsonpath "$.approval.approverRef" == "{{reviewer}}"
 jsonpath "$.executionId" == null
 
 POST {{baseUrl}}/api/v2/change-requests/{{changeId}}/executions
@@ -97,6 +99,7 @@ HTTP 202
 executionId: jsonpath "$.executionId"
 [Asserts]
 jsonpath "$.state" == "APPLY_QUEUED"
+jsonpath "$.observation" == null
 jsonpath "$.receipts" count == 0
 
 POST {{baseUrl}}/api/v2/change-requests/{{changeId}}/executions

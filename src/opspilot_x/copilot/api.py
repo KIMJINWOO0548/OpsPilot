@@ -180,6 +180,7 @@ class CopilotContext:
             reasons.append("SIMULATION_EXPIRED")
         detail = {
             **request_head(request),
+            "requesterRef": request["owner_user"],
             "dryRun": result,
             "dryRunStatus": "REVIEW_REFRESH_REQUIRED"
             if detached

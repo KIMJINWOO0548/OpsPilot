@@ -1,0 +1,66 @@
+import type {ReviewConditions} from './copilot-api';
+
+export const defaultConditions: ReviewConditions = {
+  activeTtlSeconds: 600, observationWindowSeconds: 60, observationTimeoutSeconds: 180,
+  minimumSamples: 20, errorThresholdBps: 500, conflictThreshold: 0,
+};
+
+type Field = {name: keyof ReviewConditions; label: string; min: number; max: number; optional?: boolean};
+
+export const conditionFields: Field[] = [
+  {name: 'activeTtlSeconds', label: '활성 TTL (초)', min: 30, max: 3600},
+  {name: 'observationWindowSeconds', label: '관측 창 (초)', min: 1, max: 3600},
+  {name: 'observationTimeoutSeconds', label: '관측 기한 (초)', min: 1, max: 3600},
+  {name: 'minimumSamples', label: '최소 관측 수', min: 1, max: 200},
+  {name: 'errorThresholdBps', label: '오류율 임계치 (bp)', min: 0, max: 10000, optional: true},
+  {name: 'conflictThreshold', label: 'EIE 충돌 임계치', min: 0, max: 100, optional: true},
+];
+
+export function conditionErrors(conditions: ReviewConditions) {
+  const errors: Partial<Record<keyof ReviewConditions, string>> = {};
+  for (const {name, min, max, optional} of conditionFields) {
+    const value = conditions[name];
+    if (optional && value === null) continue;
+    if (value === null || !Number.isInteger(value) || value < min || value > max) {
+      errors[name] = `${min}~${max} 사이의 정수를 입력하세요.`;
+    }
+  }
+  const limit = Math.min(conditions.activeTtlSeconds, conditions.observationTimeoutSeconds);
+  if (!errors.activeTtlSeconds && !errors.observationTimeoutSeconds && conditions.observationWindowSeconds > limit) {
+    errors.observationWindowSeconds = `TTL과 관측 기한에 맞게 ${limit}초 이하로 줄이세요.`;
+  }
+  return errors;
+}
+
+export function rollbackSummary(conditions: ReviewConditions) {
+  const {activeTtlSeconds, observationWindowSeconds, observationTimeoutSeconds, minimumSamples,
+    errorThresholdBps, conflictThreshold} = conditions;
+  const required = [];
+  if (errorThresholdBps !== null) required.push('최소 표본을 채운 창이');
+  if (conflictThreshold !== null) required.push('EIE 판정이');
+  const deadline = observationTimeoutSeconds > activeTtlSeconds
+    ? `${observationTimeoutSeconds}초 기한 전에 TTL 만료`
+    : `${observationTimeoutSeconds}초까지 ${required.join(' 없거나 ')} 없으면 원복`;
+  let errorRate = '사용 안 함';
+  if (errorThresholdBps !== null) {
+    // The worker compares errors * 10_000 > threshold * samples, strictly.
+    const firstBreach = Math.floor(errorThresholdBps * minimumSamples / 10_000) + 1;
+    const example = firstBreach > minimumSamples ? ' 불가' : ` · ${minimumSamples}건 중 ${firstBreach}건부터`;
+    errorRate = `창당 ${minimumSamples}건 이상에서 ${errorThresholdBps / 100}% 초과${example}`;
+  }
+  return {
+    ttl: `활성화 후 ${activeTtlSeconds}초에 원복`,
+    observation: required.length ? `${observationWindowSeconds}초씩 집계 · ${deadline}` : '사용 안 함 · TTL만 적용',
+    errorRate,
+    conflict: conflictThreshold === null ? '사용 안 함' : `창당 ${conflictThreshold + 1}건부터 · 규정 일치·충돌 판정만 관측으로 인정`,
+  };
+}
+
+const kst = new Intl.DateTimeFormat('ko-KR', {
+  timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+});
+
+export function approvalTime(value: string) {
+  return kst.format(new Date(value));
+}

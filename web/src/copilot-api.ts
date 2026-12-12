@@ -101,6 +101,22 @@ export type Approval = {
 
 export type PinnedApproval = Pick<Approval, 'id' | 'approvalDigest' | 'reviewVersion'>;
 export type ReceiptSummary = {id: string; kind: 'APPLY' | 'ROLLBACK'; reportStatus: 'PENDING' | 'READY' | 'FAILED'};
+export type CanaryObservation = {
+  evaluatedAt: string;
+  activeUntil: string;
+  observationDeadline: string;
+  reasons: string[];
+  conditions: ReviewConditions;
+  closedWindows: number;
+  omittedWindows: number;
+  errorObserved: boolean;
+  conflictObserved: boolean;
+  observations?: 'OBSERVATION_BUDGET_EXCEEDED';
+  windows: {
+    start: string; end: string; samples: number; errors: number; conflicts: number; supported: number;
+    errorExceeded: boolean; conflictExceeded: boolean;
+  }[];
+};
 export type Execution = {
   executionId: string;
   approvalId: string;
@@ -111,6 +127,7 @@ export type Execution = {
   activatedAt: string | null;
   reason: string | null;
   conditions: ReviewConditions | null;
+  observation?: CanaryObservation | null;
   receipts: ReceiptSummary[];
 };
 
@@ -127,6 +144,7 @@ export type Receipt = {
 };
 
 export type CopilotDetail = CopilotRow & {
+  requesterRef?: string;
   effectiveAt: string;
   knownAsOf: string;
   requestRevision: number;
@@ -175,7 +193,8 @@ const errors: Record<number, string> = {
 function apiError(status: number, data: unknown) {
   const detail = data && typeof data === 'object' && 'detail' in data ? data.detail : null;
   const code = detail && typeof detail === 'object' && 'code' in detail && typeof detail.code === 'string' ? detail.code : null;
-  const message = code === 'REPORT_NOT_READY' ? 'PDF를 준비하고 있습니다.' :
+  const message = code === 'TARGET_CANARY_LOCKED' ? '같은 대상의 이전 실행이 아직 종료되지 않았습니다. 원복 결과를 확인하세요.' :
+    code === 'REPORT_NOT_READY' ? 'PDF를 준비하고 있습니다.' :
     code === 'RECEIPT_UNVERIFIED' ? '영수증의 저장 기록을 검증할 수 없습니다.' :
       errors[status] ?? '서버 응답을 확인할 수 없습니다. 다시 조회하세요.';
   return new CopilotApiError(status, message, code);
@@ -237,7 +256,15 @@ export function copilotClient(csrfToken: string) {
       }, key, signal)
     ),
     execution: (id: string, signal: AbortSignal) => get<Execution>(executionRoute(id), signal),
-    receipt: (id: string, receiptId: string, signal: AbortSignal) => get<Receipt>(receiptRoute(id, receiptId), signal),
+    async receipt(id: string, receiptId: string, signal: AbortSignal) {
+      const response = await fetch(`${root}${receiptRoute(id, receiptId)}`, {signal, credentials: 'same-origin', cache: 'no-store'});
+      if (!response.ok) throw apiError(response.status, await response.json().catch(() => null));
+      const bytes = await response.arrayBuffer();
+      const receipt = JSON.parse(new TextDecoder().decode(bytes)) as Receipt;
+      const hash = await crypto.subtle.digest('SHA-256', bytes);
+      const checksum = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+      return {receipt, bytes, checksum};
+    },
     async receiptPdf(id: string, receiptId: string, signal: AbortSignal) {
       const response = await fetch(`${root}${receiptRoute(id, receiptId)}/pdf`, {signal, credentials: 'same-origin', cache: 'no-store'});
       if (!response.ok || !response.headers.get('Content-Type')?.toLowerCase().startsWith('application/pdf')) {

@@ -196,16 +196,13 @@ def inspect_review(
         blockers.append("INCOMPLETE_IMPACT")
     if result.policyVersion != POLICY_VERSION:
         blockers.append("POLICY_CHANGED")
-    risk = assess_risk(result, analysis, critical_asset=current.target.critical)
-    if blockers:
-        risk = risk.model_copy(
-            update={
-                "riskLevel": "High",
-                "recommendation": "HOLD",
-                "reviewGate": "HOLD",
-                "reasonCodes": list(dict.fromkeys([*blockers, *risk.reasonCodes])),
-            }
-        )
+    risk = assess_risk(
+        result,
+        analysis,
+        critical_asset=current.target.critical,
+        blockers=tuple(blockers),
+        current_evidence=current.evidence,
+    )
     return ReviewContext(risk, historical, current, analysis, signature, tuple(blockers))
 
 
@@ -372,7 +369,12 @@ def review_detail(context, db, actor, request, detail, http=None):
     execution_id = None
     may_change = True
     if context.phase == 3:
-        from .execution import can_change_before_effect, execution_for_approval, scoped_execution
+        from .execution import (
+            can_change_before_effect,
+            execution_for_approval,
+            guard_target_available,
+            scoped_execution,
+        )
 
         if approval is not None:
             execution = execution_for_approval(db, approval["id"])
@@ -420,10 +422,12 @@ def review_detail(context, db, actor, request, detail, http=None):
             and execution_id is None
         ):
             try:
-                guard_current_approval(context, db, actor, request, approval, now)
+                bundle = guard_current_approval(context, db, actor, request, approval, now)
+                guard_target_available(db, request, bundle.targetRef)
                 actions.append("START_EXECUTION")
-            except CopilotError:
-                pass
+            except CopilotError as exc:
+                if exc.code == "TARGET_CANARY_LOCKED":
+                    detail["reasonCodes"] = [*detail["reasonCodes"], exc.code]
     if (
         result is not None
         and request["owner_user"] == actor.user_id

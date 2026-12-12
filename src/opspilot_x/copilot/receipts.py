@@ -124,6 +124,10 @@ def verify_operation_receipt(db, receipt, execution) -> dict:
         or doc.resultingRevision != prior + 1
         or doc.actorRef != actor
         or doc.trigger != trigger
+        or (
+            "conditions" in trigger
+            and trigger["conditions"] != bundle.conditions.model_dump(mode="json")
+        )
         or result.simulationDigest != bundle.simulationDigest
         or dry_run_digest(result) != bundle.simulationDigest
         or payload["evidenceRefs"] != list(expected_pins.values())
@@ -160,6 +164,38 @@ def store_operation_receipt(db, receipt: OperationReceipt) -> None:
     )
 
 
+def _decision_fields(trigger: dict):
+    """Keep historical reports without a window snapshot readable."""
+    if "evaluatedAt" not in trigger:
+        return
+    policy = trigger["conditions"]
+    error = policy["errorThresholdBps"]
+    conflict = policy["conflictThreshold"]
+    yield "Evaluated", trigger["evaluatedAt"]
+    yield "Triggers", ", ".join(trigger["reasons"])
+    yield "Active until", trigger["activeUntil"]
+    yield "Observe by", trigger["observationDeadline"]
+    yield "Window", f"{policy['observationWindowSeconds']} s, {trigger['closedWindows']} closed"
+    yield (
+        "Error limit",
+        ("off" if error is None else f"> {error} bp, minimum {policy['minimumSamples']} samples"),
+    )
+    yield "Conflict limit", "off" if conflict is None else f"> {conflict}"
+    if trigger.get("observations"):
+        yield "Coverage", trigger["observations"]
+    if trigger.get("omittedWindows"):
+        yield "Omitted", f"{trigger['omittedWindows']} additional windows with data"
+    for window in trigger["windows"]:
+        yield "Window end", window["end"]
+        yield (
+            "Evidence",
+            (
+                f"Errors {window['errors']}/{window['samples']}, "
+                f"EIE conflicts {window['conflicts']}, supported {window['supported']}"
+            ),
+        )
+
+
 def render_copilot_receipt(report: dict) -> bytes:
     rows = [("heading", f"COPILOT {report['kind']} RECEIPT")]
     fields = (
@@ -173,6 +209,7 @@ def render_copilot_receipt(report: dict) -> bytes:
         ("Target", report["targetRef"]),
         ("Revision", f"{report['previousRevision']} -> {report['resultingRevision']}"),
         ("Trigger", report["trigger"].get("reason", "")),
+        *_decision_fields(report["trigger"]),
         ("Apply receipt", report["appliedReceiptId"] or ""),
         ("Effect key", report["operationKey"]),
         ("Input SHA-256", report["inputDigest"]),

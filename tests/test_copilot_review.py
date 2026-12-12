@@ -190,6 +190,22 @@ def test_high_risk_requires_an_independent_reviewer_and_every_item(tmp_path):
     assert effect_rows(path) == before
 
 
+def test_expired_simulation_explains_the_hold_before_reporting_impact(tmp_path):
+    now = NOW
+    with copilot_client(tmp_path / "expiration.sqlite3", phase=2, clock=lambda: now) as client:
+        request_id = requested_review(client)
+        login(client, "approver-1")
+        assert "APPROVE_WITH_CONDITIONS" in detail(client, request_id)["allowedActions"]
+        now += timedelta(minutes=15)
+        expired = detail(client, request_id)
+        risk = expired["riskAssessment"]
+        assert risk["recommendation"] == "HOLD"
+        assert risk["keyEvidence"][0]["reasonCode"] == "SIMULATION_EXPIRED"
+        assert risk["keyEvidence"][0]["pin"] is None
+        assert risk["requiredConditions"] == []
+        assert "APPROVE_WITH_CONDITIONS" not in expired["allowedActions"]
+
+
 def test_current_conflict_after_dry_run_holds_independent_approval(tmp_path):
     path = tmp_path / "current-eie.sqlite3"
     with copilot_client(path, phase=2) as client:
@@ -205,18 +221,25 @@ def test_current_conflict_after_dry_run_holds_independent_approval(tmp_path):
             [
                 sop.model_copy(
                     update={
-                        "evidence_id": "A-synthetic-current-conflict",
+                        "evidence_id": evidence_id,
                         "recorded_at": NOW - timedelta(seconds=30),
                         "value": "manual_inspection",
                         "supersedes": [],
                     }
                 )
+                for evidence_id in ("A-synthetic-current-conflict", "B-same-instruction")
             ],
         )
         visible = detail(client, request_id)
         assert visible["dryRun"]["simulationDigest"] == binding["simulationDigest"]
         assert visible["riskAssessment"]["riskLevel"] == "High"
         assert visible["riskAssessment"]["recommendation"] == "HOLD"
+        reasons = visible["riskAssessment"]["keyEvidence"]
+        assert {item["pin"]["evidenceId"] for item in reasons if item["pin"]} == {
+            "A-synthetic-current-conflict",
+            "SOP-A103-v2",
+        }
+        assert all(item["reasonCode"] == "EIE_CONFLICT" for item in reasons if item["pin"])
         assert "APPROVE_WITH_CONDITIONS" not in visible["allowedActions"]
         pin = next(
             item["pin"]

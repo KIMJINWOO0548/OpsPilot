@@ -1,9 +1,9 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
-import {formatTime} from './helpers';
+import {approvalTime} from './copilot-conditions';
 import {ReviewIcon} from './review-icons';
 import {
   CopilotApiError, copilotClient, createRequestScope, executionNeedsRefresh, retryableWrite,
-  type CopilotDetail, type Execution, type Receipt, type ReceiptSummary, type WriteAttempt,
+  type CanaryObservation, type CopilotDetail, type Execution, type Receipt, type ReceiptSummary, type WriteAttempt,
 } from './copilot-api';
 
 const states: Record<string, string> = {
@@ -18,7 +18,60 @@ const reasons: Record<string, string> = {
   APPLICATION_PROOF_MISSING: '적용 증빙을 확인할 수 없어 원복을 보류했습니다.',
   APPLICATION_PROOF_UNVERIFIED: '적용 증빙을 검증할 수 없어 원복을 보류했습니다.',
   TARGET_DRIFT: '대상 버전이 바뀌어 추가 검토가 필요합니다.',
+  TARGET_CANARY_LOCKED: '같은 대상의 실행이 겹쳐 중단했습니다. 두 실행의 영수증을 확인하세요.',
 };
+
+function Timestamp({value}: {value: string}) {
+  return <time dateTime={value} className="review-mono">{approvalTime(value)} KST</time>;
+}
+
+function ObservationPanel({data, finished}: {data: CanaryObservation; finished: boolean}) {
+  const policy = data.conditions;
+  const errors = policy.errorThresholdBps;
+  const conflicts = policy.conflictThreshold;
+  const useMetrics = errors !== null || conflicts !== null;
+  const missing = [
+    errors !== null && !data.errorObserved && '최소 작업 표본',
+    conflicts !== null && !data.conflictObserved && '규정 확인',
+  ].filter(Boolean).join(' · ');
+  return <section className="copilot-observation" aria-labelledby="copilot-observation-title">
+    <h3 id="copilot-observation-title">{finished ? '원복 판정 근거' : '카나리 관측'}</h3>
+    <p className="copilot-note"><Timestamp value={data.evaluatedAt}/> 기준</p>
+    {!finished && data.reasons.length > 0 && <p className="copilot-notice">원복 조건에 도달했습니다. 워커의 처리 결과를 기다리고 있습니다.</p>}
+    {data.reasons.slice(finished ? 1 : 0).map(reason => <p className="copilot-note" key={reason}>{reasons[reason] ?? reason}</p>)}
+    <dl className="copilot-clocks">
+      <div><dt>활성 TTL 만료</dt><dd><Timestamp value={data.activeUntil}/></dd></div>
+      {useMetrics && <div><dt>관측 기한</dt><dd><Timestamp value={data.observationDeadline}/></dd></div>}
+    </dl>
+    {useMetrics && <>
+      <p className="copilot-note">{policy.observationWindowSeconds}초 단위 · 종료한 구간 {data.closedWindows}개
+        {!data.observations && data.closedWindows > 0 && ` · 관측 기록이 있는 구간 ${data.windows.length + data.omittedWindows}개`}
+        {data.omittedWindows > 0 && ` · 이전 기록 ${data.omittedWindows}개 생략`}</p>
+      {data.observations ? <p className="copilot-notice">관측 한도를 초과해 수치를 확인할 수 없습니다.</p> :
+        missing && <p className="copilot-notice">{missing} 미확인</p>}
+      {data.windows.length > 0 && <table className="copilot-windows" aria-label="관측 구간별 원복 판정">
+        <thead><tr><th scope="col">종료 시각 (KST)</th>
+          {errors !== null && <th scope="col">오류 / 작업</th>}
+          {conflicts !== null && <th scope="col">규정 충돌</th>}
+        </tr></thead>
+        <tbody>{data.windows.map(w => <tr key={w.start}>
+          <th scope="row"><time dateTime={w.end} title={approvalTime(w.end)} className="review-mono">{approvalTime(w.end).slice(-8)}</time></th>
+          {errors !== null && <td data-exceeded={w.errorExceeded}>
+            {w.samples ? `${w.errors} / ${w.samples}` : '자료 없음'}
+            <small>{w.errorExceeded ? '임계치 초과' : w.samples < policy.minimumSamples ? '표본 부족' : '기준 이내'}</small>
+          </td>}
+          {conflicts !== null && <td data-exceeded={w.conflictExceeded}>
+            {w.supported + w.conflicts ? `${w.conflicts}건` : '자료 없음'}
+            {w.conflictExceeded && <small>임계치 초과</small>}
+            {w.supported > 0 && <small>근거 일치 {w.supported}건</small>}
+          </td>}
+        </tr>)}</tbody>
+      </table>}
+      <p className="copilot-note">{errors !== null && `오류율 ${errors / 100}% 초과 (최소 ${policy.minimumSamples}건) `}
+        {conflicts !== null && `규정 충돌 ${conflicts + 1}건부터 원복`}</p>
+    </>}
+  </section>;
+}
 
 function receiptTitle(kind: ReceiptSummary['kind']) {
   return kind === 'APPLY' ? '적용 영수증' : '원복 영수증';
@@ -43,7 +96,7 @@ type Props = {
 
 export function CopilotExecution({detail, client, busy, onRefreshDetail, onAccessLost}: Props) {
   const [execution, setExecution] = useState<Execution | null>(null);
-  const [receipt, setReceipt] = useState<Receipt | null>(null);
+  const [receipt, setReceipt] = useState<(Receipt & {checksum: string}) | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [starting, setStarting] = useState(false);
@@ -86,6 +139,7 @@ export function CopilotExecution({detail, client, busy, onRefreshDetail, onAcces
         setExecution(old => old?.executionId === id && old.revision > next.revision ? old : next);
         if (lastState.current !== next.state) {
           lastState.current = next.state;
+          setNotice('');
           refreshDetail.current(detail.id);
         }
         if (executionNeedsRefresh(next)) timer = window.setTimeout(() => void load(id), 2500);
@@ -114,7 +168,7 @@ export function CopilotExecution({detail, client, busy, onRefreshDetail, onAcces
       startAttempt.current = null;
       setExecution(next);
       lastState.current = next.state;
-      setNotice('로컬 카나리 시작 요청을 접수했습니다.');
+      setNotice(next.state === 'APPLY_QUEUED' ? '로컬 카나리 시작 요청을 접수했습니다.' : '');
       refreshDetail.current(detail.id);
     } catch (cause) {
       if (!request.current()) return;
@@ -132,12 +186,12 @@ export function CopilotExecution({detail, client, busy, onRefreshDetail, onAcces
     setError('');
     if (!download) setReceipt(null);
     try {
-      const result = await client.receipt(executionId, summary.id, request.signal);
-      if (!request.current() || result.executionId !== executionId || result.receiptId !== summary.id) return;
+      const {receipt: result, bytes, checksum} = await client.receipt(executionId, summary.id, request.signal);
+      if (!request.current() || result.executionId !== executionId || result.receiptId !== summary.id || result.kind !== summary.kind) return;
       if (download) {
-        const output = new Blob([JSON.stringify(result, null, 2) + '\n'], {type: 'application/json'});
+        const output = new Blob([bytes], {type: 'application/json'});
         saveBlob(output, `opspilot-receipt-${result.receiptId}.json`);
-      } else setReceipt(result);
+      } else setReceipt({...result, checksum});
     } catch (cause) { if (request.current()) report(cause); }
   }
 
@@ -152,23 +206,26 @@ export function CopilotExecution({detail, client, busy, onRefreshDetail, onAcces
   }
 
   if (!executionId && !detail.approval && !error) return null;
-  return <section className="copilot-card" aria-labelledby="copilot-execution-title">
+  return <section className="copilot-card copilot-execution" aria-labelledby="copilot-execution-title">
     <header className="copilot-card-heading"><h2 id="copilot-execution-title">모의 카나리 실행</h2>
       {canStart && <button className="copilot-primary" type="button" disabled={busy || starting} onClick={() => void start()}>카나리 시작</button>}
       {executionId && <button className="copilot-quiet" type="button" onClick={() => {setError(''); setRefresh(value => value + 1);}}>실행 상태 조회</button>}
     </header>
     <div className="copilot-announcement" role="status">{notice}</div>
     {error && <p className="copilot-error" role="alert">{error}</p>}
-    {!execution && <p className="copilot-note">{executionId ? '서버 실행 상태를 확인하고 있습니다.' : '독립 승인 이후 시작을 요청할 수 있습니다.'}</p>}
+    {!execution && <p className="copilot-note">{executionId ? '서버 실행 상태를 확인하고 있습니다.' :
+      canStart ? '승인한 조건으로 로컬 대상에만 적용합니다.' :
+      detail.reasonCodes.includes('TARGET_CANARY_LOCKED') ? '같은 대상의 이전 실행 결과를 확인한 뒤 다시 검토하세요.' :
+      '승인한 검토자의 기존 세션과 유효한 승인 기록이 있어야 시작할 수 있습니다.'}</p>}
     {execution && <>
-      <div className="copilot-execution-status" aria-live="polite"><strong>{states[execution.state] ?? execution.state}</strong>
+      <div className="copilot-execution-status" aria-live="polite"><strong data-state={execution.state}>{states[execution.state] ?? execution.state}</strong>
         {execution.reason && <p className="copilot-note">{reasons[execution.reason] ?? execution.reason}</p>}
       </div>
       <dl className="copilot-clocks">
-        <div><dt>요청 접수</dt><dd><time className="review-mono" dateTime={execution.createdAt}>{formatTime(execution.createdAt)} KST</time></dd></div>
-        {execution.activatedAt && <div><dt>카나리 활성화</dt><dd><time className="review-mono" dateTime={execution.activatedAt}>{formatTime(execution.activatedAt)} KST</time></dd></div>}
-        {execution.conditions && <div><dt>승인된 활성 TTL</dt><dd>{execution.conditions.activeTtlSeconds}초</dd></div>}
+        <div><dt>요청 접수</dt><dd><Timestamp value={execution.createdAt}/></dd></div>
+        {execution.activatedAt && <div><dt>카나리 활성화</dt><dd><Timestamp value={execution.activatedAt}/></dd></div>}
       </dl>
+      {execution.observation && <ObservationPanel data={execution.observation} finished={execution.state === 'ROLLED_BACK'}/>}
       {execution.receipts.length > 0 && <ul className="copilot-receipts" aria-label="감사 영수증">
         {execution.receipts.map(summary => <li key={summary.id}>
           <div><strong>{receiptTitle(summary.kind)}</strong><code className="review-mono">{summary.id}</code></div>
@@ -182,9 +239,10 @@ export function CopilotExecution({detail, client, busy, onRefreshDetail, onAcces
       </ul>}
       {receipt && execution.receipts.some(summary => summary.id === receipt.receiptId) && <div className="copilot-receipt-detail" aria-label={receiptTitle(receipt.kind)}>
         <div className="copilot-card-heading"><strong>{receiptTitle(receipt.kind)} 상세</strong><button type="button" className="copilot-quiet" onClick={() => {scope.cancel('receipt'); setReceipt(null);}}>영수증 닫기</button></div>
-        <dl className="copilot-clocks"><div><dt>기록</dt><dd><time className="review-mono" dateTime={receipt.recordedAt}>{formatTime(receipt.recordedAt)} KST</time></dd></div>
+        <dl className="copilot-clocks"><div><dt>기록</dt><dd><Timestamp value={receipt.recordedAt}/></dd></div>
           <div><dt>생성자</dt><dd>{receipt.actorRef}</dd></div><div><dt>대상 버전</dt><dd>{receipt.previousRevision} → {receipt.resultingRevision}</dd></div></dl>
         <p className="copilot-note">작업 입력 SHA-256 <code className="review-mono">{receipt.inputDigest}</code></p>
+        <p className="copilot-note">JSON 파일 SHA-256 <code className="review-mono">{receipt.checksum}</code></p>
       </div>}
     </>}
   </section>;
