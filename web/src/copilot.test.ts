@@ -60,3 +60,68 @@ test('execution status still refreshes until the final receipt PDF is ready', ()
   assert.equal(executionNeedsRefresh({state: 'ROLLED_BACK', receipts: [{id: 'receipt', kind: 'ROLLBACK', reportStatus: 'PENDING'}]}), true);
   assert.equal(executionNeedsRefresh({state: 'ROLLED_BACK', receipts: [{id: 'receipt', kind: 'ROLLBACK', reportStatus: 'READY'}]}), false);
 });
+
+import {conditionErrors, rollbackSummary, approvalTime} from './copilot-conditions.ts';
+
+const policy = {
+  activeTtlSeconds: 600, observationWindowSeconds: 60, observationTimeoutSeconds: 180,
+  minimumSamples: 20, errorThresholdBps: 500, conflictThreshold: 0,
+};
+
+test('a closed window must fit both the TTL and the observation deadline, including equality', () => {
+  assert.match(conditionErrors({...policy, activeTtlSeconds: 30}).observationWindowSeconds, /30초/);
+  assert.match(conditionErrors({...policy, observationTimeoutSeconds: 17}).observationWindowSeconds, /17초/);
+  assert.deepEqual(conditionErrors({...policy, activeTtlSeconds: 60, observationTimeoutSeconds: 60}), {});
+  assert.deepEqual(conditionErrors({...policy, activeTtlSeconds: 30, observationWindowSeconds: 30}), {});
+});
+
+test('invalid numbers identify their own fields before the decision request', () => {
+  for (const [name, value] of Object.entries({
+    activeTtlSeconds: 29, observationWindowSeconds: 0, observationTimeoutSeconds: 3601,
+    minimumSamples: 200.5, errorThresholdBps: NaN, conflictThreshold: -1,
+  })) {
+    assert.ok(name in conditionErrors({...policy, [name]: value}), name);
+  }
+});
+
+test('rollback preview distinguishes strict thresholds from disabled metrics', () => {
+  assert.match(rollbackSummary(policy).errorRate, /20건.*5% 초과/);
+  assert.match(rollbackSummary(policy).conflict, /1건부터/);
+  assert.match(rollbackSummary({...policy, errorThresholdBps: 1}).errorRate, /0\.01% 초과/);
+  assert.match(rollbackSummary({...policy, errorThresholdBps: 0}).errorRate, /0% 초과/);
+  const conflictsOnly = rollbackSummary({...policy, errorThresholdBps: null});
+  assert.match(conflictsOnly.errorRate, /사용 안 함/);
+  assert.doesNotMatch(conflictsOnly.observation, /20건/);
+  const ttlOnly = rollbackSummary({...policy, errorThresholdBps: null, conflictThreshold: null});
+  assert.match(ttlOnly.conflict, /사용 안 함/);
+  assert.match(ttlOnly.observation, /사용 안 함/);
+  assert.match(ttlOnly.ttl, /600초/);
+});
+
+test('approval expiry uses Korean local time and retains seconds for short TTLs', () => {
+  assert.match(approvalTime('2026-12-07T15:00:30Z'), /00:00:30/);
+});
+
+test('preview shows the first error count over the limit at the minimum sample size', () => {
+  assert.match(rollbackSummary(policy).errorRate, /20건 중 2건/);
+  assert.match(rollbackSummary({...policy, minimumSamples: 19}).errorRate, /19건 중 1건/);
+  assert.match(rollbackSummary({...policy, errorThresholdBps: 10_000}).errorRate, /초과 불가/);
+});
+
+test('preview distinguishes an early TTL from timeout on a missing closed sample window', () => {
+  const earlyTtl = {...policy, activeTtlSeconds: 30, observationWindowSeconds: 10};
+  assert.match(rollbackSummary(earlyTtl).observation, /180초.*TTL/);
+  assert.match(rollbackSummary(policy).observation, /180초.*창/);
+});
+
+test('timeout checks each enabled signal and requires an EIE verdict even with service samples', () => {
+  const both = rollbackSummary(policy);
+  assert.match(both.observation, /표본.*없거나 EIE.*없으면 원복/);
+  const eie = rollbackSummary({...policy, errorThresholdBps: null});
+  assert.match(eie.observation, /EIE.*없으면 원복/);
+  assert.match(eie.conflict, /일치.*충돌.*판정만/);
+  assert.doesNotMatch(eie.observation, /표본/);
+  const service = rollbackSummary({...policy, conflictThreshold: null});
+  assert.doesNotMatch(service.observation, /EIE/);
+  assert.match(service.observation, /표본.*없으면 원복/);
+});

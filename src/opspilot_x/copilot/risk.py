@@ -5,9 +5,20 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from ..schema import Analysis
+from ..schema import Analysis, Evidence
 from .impact import pin_id
 from .types import POLICY_VERSION, DryRunResult, SourcePin
+
+_BLOCKERS = {
+    "SIMULATION_EXPIRED": "영향도 결과가 만료됐습니다. 현재 시점으로 다시 검토하세요.",
+    "CURRENT_EVIDENCE_CHANGED": "요청 당시와 현재의 규정 근거가 달라졌습니다.",
+    "TARGET_CHANGED": "대상의 값 또는 버전이 변경됐습니다.",
+    "DEPENDENCIES_CHANGED": "검토 대상이나 의존 관계의 구성이 변경됐습니다.",
+    "EXECUTION_HISTORY_CHANGED": "영향도 계산 이후 관측 가능한 실행 이력이 달라졌습니다.",
+    "INCOMPLETE_IMPACT": "대상과 의존 관계를 모두 확인하지 못했습니다.",
+    "POLICY_CHANGED": "현재 정책 버전으로 영향도를 다시 계산해야 합니다.",
+}
+_UNITS = {"settings": "설정", "rows": "행", "jobs": "작업", "permissions": "권한"}
 
 
 @dataclass(frozen=True)
@@ -38,14 +49,21 @@ def assess_risk(
     policy: ReviewPolicy = ReviewPolicy(),
     *,
     critical_asset: bool = False,
+    blockers: tuple[str, ...] = (),
+    current_evidence: tuple[Evidence, ...] = (),
 ) -> RiskAssessment:
     reasons = {}
     if current_eie.state != "SUPPORTED":
-        reasons[f"EIE_{current_eie.state}"] = "현재 승인에 필요한 규정 근거를 확인할 수 없습니다."
+        reasons[f"EIE_{current_eie.state}"] = {
+            "CONFLICT": "현재 유효한 규정의 지침이 서로 충돌합니다.",
+            "STALE": "기존 규정의 유효 기간이 만료됐습니다.",
+            "INSUFFICIENT": "승인에 필요한 유효 규정이 부족합니다.",
+        }[current_eie.state]
+    reasons.update((code, _BLOCKERS[code]) for code in blockers)
     if impact.coverage != "COMPLETE" or any(count.value is None for count in impact.counts):
         reasons["IMPACT_UNKNOWN"] = "대상이나 의존 관계의 전체 영향을 확인할 수 없습니다."
     if impact.policyVersion != policy.version:
-        reasons["POLICY_CHANGED"] = "현재 정책 버전으로 영향도를 다시 계산해야 합니다."
+        reasons["POLICY_CHANGED"] = _BLOCKERS["POLICY_CHANGED"]
     if impact.reversibility != "VERIFIED_MOCK":
         reasons["ROLLBACK_UNVERIFIED"] = "등록된 원복 경로와 기준 상태를 확인할 수 없습니다."
     if any(
@@ -79,19 +97,32 @@ def assess_risk(
     if expands_permission:
         reasons["PERMISSION_EXPANSION"] = "모의 역할에 새 읽기 권한을 부여하는 변경입니다."
     if largest_count >= policy.high_impact_count:
-        reasons["HIGH_UNIT_IMPACT"] = f"영향 단위 {largest_unit}의 대상이 {largest_count}건입니다."
+        reasons["HIGH_UNIT_IMPACT"] = (
+            f"영향을 받는 {_UNITS[largest_unit]} {largest_count}건이 고위험 기준인 "
+            f"{policy.high_impact_count}건 이상입니다."
+        )
     high = (
         hard_hold
         or critical_asset
         or expands_permission
         or largest_count >= policy.high_impact_count
     )
-    if counts.get("jobs", 0) or largest_count > 1:
-        reasons["DEPENDENCY_IMPACT"] = "영향 범위에 추가 대상 또는 의존 작업이 포함됩니다."
-    if impact.history.status == "NO_HISTORY":
-        reasons["NO_HISTORY"] = "관측 기간에 같은 유형의 실행 이력이 없습니다."
-    if impact.history.failed:
-        reasons["FAILED_HISTORY"] = f"과거 실행 중 실패 {impact.history.failed}건이 관측됐습니다."
+    if jobs := counts.get("jobs"):
+        reasons["DEPENDENCY_IMPACT"] = f"변경의 영향을 받는 의존 작업이 {jobs}건입니다."
+    elif largest_count > 1:
+        reasons["DEPENDENCY_IMPACT"] = (
+            f"영향 범위에 {_UNITS[largest_unit]} {largest_count}건이 포함됩니다."
+        )
+    history = impact.history
+    if history.status == "NO_HISTORY":
+        reasons["NO_HISTORY"] = (
+            f"관측 기간 {history.periodDays}일 동안 같은 대상의 실행 이력이 없습니다."
+        )
+    if history.failed:
+        reasons["FAILED_HISTORY"] = (
+            f"관측 기간 {history.periodDays}일 동안 같은 대상의 실행 {history.matchedCount}건 중 "
+            f"{history.failed}건이 실패했습니다."
+        )
     if not reasons:
         reasons["BOUNDED_IMPACT"] = (
             "현재 근거와 모의 원복 경로를 확인했으며 영향 범위가 제한적입니다."
@@ -108,43 +139,62 @@ def assess_risk(
     conditions = (
         ["LOCAL_CANARY", "EXPOSURE_LIMIT", "VERIFIED_ROLLBACK"] if recommendation != "HOLD" else []
     )
+    if not hard_hold and current_eie.citations and len(reasons) < 3:
+        reasons["EIE_SUPPORTED"] = "현재 유효한 규정의 지침이 일치합니다."
     return RiskAssessment(
         riskLevel=level,
         recommendation=recommendation,
         reviewGate=gate,
-        keyEvidence=_evidence(current_eie, reasons),
+        keyEvidence=_evidence(current_eie, reasons, current_evidence),
         reasonCodes=list(reasons),
         requiredConditions=conditions,
         policyVersion=policy.version,
     )
 
 
-def _evidence(analysis: Analysis, reasons: dict[str, str]) -> list[RiskEvidence]:
-    ordered = list(reasons.items())
+def _evidence(
+    analysis: Analysis, reasons: dict[str, str], current_evidence: tuple[Evidence, ...]
+) -> list[RiskEvidence]:
     result = []
-    pins = {}
-    for citation in analysis.citations:
+    # Only EIE citations are eligible. Two copies of one instruction must not
+    # crowd out the opposing instruction in the limited evidence panel.
+    values = {item.evidence_id: item.value for item in current_evidence}
+    pinned = []
+    seen = set()
+    for citation in sorted(
+        analysis.citations, key=lambda item: (item.evidence_id, item.source_version, item.checksum)
+    ):
         key = pin_id(citation.evidence_id, citation.source_version, citation.checksum)
-        pins[key] = SourcePin(
-            pinId=key,
-            evidenceId=citation.evidence_id,
-            sourceId=citation.source_id,
-            sourceVersion=citation.source_version,
-            locator=citation.locator,
-            checksum=citation.checksum,
-        )
-    if pins:
-        code, description = ordered.pop(0)
-        pinned = sorted(
-            pins.values(), key=lambda item: (item.evidenceId, item.sourceVersion, item.checksum)
-        )
-        result.append(RiskEvidence(reasonCode=code, description=description, pin=pinned[0]))
-    result.extend(RiskEvidence(reasonCode=code, description=text) for code, text in ordered[:2])
-    if pins:
-        result.extend(
-            RiskEvidence(
-                reasonCode=code, description="해당 판단에 사용한 규정 근거입니다.", pin=item
+        instruction = values.get(citation.evidence_id, key)
+        if instruction in seen:
+            continue
+        seen.add(instruction)
+        pinned.append(
+            SourcePin(
+                pinId=key,
+                evidenceId=citation.evidence_id,
+                sourceId=citation.source_id,
+                sourceVersion=citation.source_version,
+                locator=citation.locator,
+                checksum=citation.checksum,
             )
-            for item in pinned[1 : 4 - len(result)]
         )
+        if len(pinned) == 2:
+            break
+    for code, text in reasons.items():
+        if code == "EIE_CONFLICT" and pinned:
+            result.append(RiskEvidence(reasonCode=code, description=text, pin=pinned[0]))
+            if len(pinned) > 1:
+                result.append(
+                    RiskEvidence(
+                        reasonCode=code,
+                        description="앞선 규정과 다른 지침을 제시합니다.",
+                        pin=pinned[1],
+                    )
+                )
+        elif code in {"EIE_SUPPORTED", "CURRENT_EVIDENCE_CHANGED"} and pinned:
+            if analysis.state == "SUPPORTED":
+                result.append(RiskEvidence(reasonCode=code, description=text, pin=pinned[0]))
+        else:
+            result.append(RiskEvidence(reasonCode=code, description=text))
     return result[:3]

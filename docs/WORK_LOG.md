@@ -1,5 +1,26 @@
 # Dev / Research Work Log
 
+## 2026-12-07 — 승인 검토와 원복 판정 근거 개선
+
+기준은 `main`의 `032a9d1`이다. [기준 커밋의 GitHub Actions](https://github.com/KIMJINWOO0548/OpsPilot/actions/runs/47784376103)에서 Windows·Ubuntu·컨테이너 3개 작업이 모두 성공했다. 후속 작업은 로컬 브랜치에서 진행했다. [설계와 재현 절차](design/COPILOT_DECISION_EVIDENCE.md) · [고위험 검토 화면](portfolio/copilot-review.png) · [원복 결과와 인용](portfolio/copilot-rollback.png)
+
+첫 검토에서 같은 대상에 변경을 중첩할 수 있었고, 규정만 관측할 때 정상 근거가 있어도 기한 초과로 원복됐다. 두 경우를 재현하고 같은 쓰기 트랜잭션에서 대상 잠금을 검사하도록 변경했다. 기존 실행의 재조회는 유지한다. 작업 표본과 EIE 판정을 분리했고 두 지표를 켠 경우에는 각각 제시간에 확인해야 한다. 이전 버전에서 이미 중첩된 효과는 수동 검토 대상으로 둔다. 만료된 권고에 기존 긍정 근거만 남는 사례를 수정했다. 서로 다른 규정 지침이 두 가지일 때 첫 두 문서가 같은 지침이더라도 양쪽을 열 수 있는지 확인하려고 기존 충돌 fixture에 같은 지침의 두 번째 문서를 추가했다.
+
+두 번째 검토에서는 승인 뒤 현재 시점의 권고가 과거 승인 상태처럼 보였고, 실행 상태 조회로 열람하던 원문과 추가 목록 페이지가 사라졌다. 현재 재평가를 별도로 열게 하고 검토 버전과 승인·근거 범위가 유효하면 열람을 유지한다. 화면에서 확인한 JSON 파일의 SHA-256과 PDF가 달랐던 사례를 재현했다. 공개 영수증의 정규화된 JSON 바이트를 API, 다운로드, PDF 해시에 공통 사용한다. 소스·상태·원본 값과 공개용 영수증의 구분을 유지한다.
+
+**재현과 결과**
+
+- Node 24.22.1에서 `node --experimental-strip-types --test src/helpers.test.ts src/copilot.test.ts` 25개, `tsc --noEmit`, `vite build --configLoader runner` 통과. 새 조건 검증 및 요약 테스트는 7개다.
+- 실제 Chrome과 새 루프백 합성 DB에서 `COPILOT_VERIFY_PHASE=3`으로 `node tests/browser/copilot_v2.mjs` 통과. 체크 상태가 서버 응답 뒤에 확정되므로 자동화는 클릭 후 POST 결과와 확인 상태를 모두 기다린다. 기한과 창의 교차 오류, 독립 승인, 별도 시작, 30초 TTL, 원문 유지, 실제 다운로드한 JSON 해시와 PDF·화면 대조, 페이지 이동 후 검색과 키보드 복귀를 확인했다.
+- `hurl --test --jobs 1`로 두 v2 계약의 14개 HTTP 요청 통과. 동일 합성 DB의 최종 상태는 실행 2건 모두 원복, 적용·원복 영수증 각 2개, v1 작업 주문 0건이었다. 검증용 서버와 워커를 종료했다.
+- 원문을 연 원복 화면에서 Chrome 320·390·768·1024·1100·1280·1440px의 문서 가로 넘침은 0px였다. Lighthouse 13.6 snapshot 자동 접근성 100/100. 브라우저 정리 단계에서 이미 종료된 하위 프로세스 등에 관한 경고가 있었다. 이 결과는 키보드 전체 경로와 보조기기 사용성 평가를 대체하지 않는다. 탐색 성능은 미측정이다.
+- `ruff check src tests scripts`, 수정한 Python 파일의 `ruff format --check`, `git diff --check`, `python scripts/check_package.py`, `python scripts/eval_compare.py evaluation/examples/contract_v1/experiment.json`, 승인 복구 및 합성 8건 스모크 통과. 변경하지 않은 `tests/test_copilot_receipts.py`에는 기존 포맷 차이 한 곳이 있다.
+- 최초 `python -m pytest -q`는 346 통과, 13 실패, 4 선택 검사 생략이었다. 실행 중 소스가 바뀌어 이 결과는 단일 버전의 기준으로 쓸 수 없다. 10건은 먼저 로드한 canary 모듈과 새 execution 모듈이 섞인 ImportError, 3건은 데스크톱 준비 대기 시간 초과였다. 분리 재실행 첫 회는 준비·종료 1건이 통과했고 초안 복구 두 사례는 20초 준비 제한을 넘겼다. 기존 제한을 수정하지 않았다.
+
+- 최종 소스에서 `python -m pytest -q tests/test_copilot_*.py`에 해당하는 58개 검사를 새 프로세스에서 모두 통과했다. 데스크톱의 기한 미지정 사례도 개별 통과했다. 기한 지정 사례는 첫 단독 실행에서 준비 지연이 다시 발생했다. 별도 Python 프로세스에서 FastAPI와 Uvicorn을 불러오는 데 9.15초가 걸렸고, 이후 같은 20초 제한의 원본 검사도 통과했다. 전체 실행의 시간 변동은 남아 있다. 변경 파일 30개를 대상으로 한 `gitleaks dir .` 검사에서 검출된 비밀은 0건이다.
+
+공식 외부 데이터, 독립 검토자와의 비교 실험, 실제 업무 시스템에 대한 효과는 검증하지 않았다. G0/G1 연구 수용은 미완료다.
+
 ## 2026-12-07 — 로컬 운영 코파일럿 v2
 
 Phase 1에서 가산 SQLite 원장, 합성 대상 카탈로그, 등록·목록·상세·dry-run API, React 영향 패널을 추가했다. 설정·SQL 행·모의 권한에 현재 ACL과 두 시점을 적용해 건수와 변경 전후를 계산한다. 검증된 원문과 관측 비교에 같은 조회 경계를 적용한다. 원복 대상과 운영 계정은 분리되어 있다. [구현 설계서](superpowers/plans/2026-12-07-opspilot-copilot-v2.md)

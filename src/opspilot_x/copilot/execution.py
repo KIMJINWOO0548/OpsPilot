@@ -170,16 +170,45 @@ def cancel_execution_for_review(db, approval, now: datetime) -> None:
     )
 
 
+def guard_target_available(db, request, target_ref, *, execution_id=None, rollback=False):
+    """Check under the same write lock as admission or effect, including restored work."""
+    # A failed precondition before APPLY has no temporary value to protect. An
+    # unconfirmed effect or a quarantined snapshot must keep the reservation.
+    conflict = db.execute(
+        """
+        SELECT 1 FROM executions_v2 e
+        JOIN change_requests_v2 r ON r.id=e.request_id
+        WHERE r.tenant=? AND r.team=? AND e.id IS NOT ?
+          AND e.state NOT IN ('CANCELED','ROLLED_BACK')
+          AND json_extract(r.spec_json,'$.targetRef')=?
+          AND NOT (? AND e.state='APPLY_QUEUED')
+          AND NOT (
+            e.state='NEEDS_REVIEW' AND e.activated_at IS NULL
+            AND EXISTS (SELECT 1 FROM outbox_v2 o WHERE o.execution_id=e.id
+                        AND o.kind='APPLY' AND o.status='BLOCKED')
+            AND NOT EXISTS (SELECT 1 FROM operation_receipts_v2 p WHERE p.execution_id=e.id)
+          )
+        LIMIT 1
+        """,
+        (request["tenant"], request["team"], execution_id, target_ref, rollback),
+    ).fetchone()
+    if conflict:
+        raise CopilotError(
+            409, "TARGET_CANARY_LOCKED", "Resolve the existing canary before reusing this target"
+        )
+
+
 def enqueue_execution(
     context, db, actor: Actor, session: auth.SessionIdentity, request, approval, now: datetime
 ):
-    guard_current_approval(context, db, actor, request, approval, now)
+    bundle = guard_current_approval(context, db, actor, request, approval, now)
     if (
         session.actor != actor
         or session.account_generation != approval["account_generation"]
         or session.reference != approval["session_ref"]
     ):
         raise CopilotError(409, "APPROVAL_STALE", "Approval account generation changed")
+    guard_target_available(db, request, bundle.targetRef)
     execution_id = uuid4().hex
     db.execute(
         "INSERT INTO executions_v2 VALUES(?,?,?,'APPLY_QUEUED',1,?,NULL,NULL,?,?)",
@@ -288,10 +317,12 @@ def _verify_visible_receipt(db, row, execution, pins):
     return payload
 
 
-def _execution_response(db, execution, approval, pins):
+def _execution_response(db, execution, approval, pins, now: datetime):
+    from .canary import observation_summary
     from .receipts import receipt_report
 
     receipts = []
+    verified = {}
     for row in db.execute(
         "SELECT r.*,p.status AS report_status FROM operation_receipts_v2 AS r "
         "LEFT JOIN receipt_reports_v2 AS p ON p.receipt_id=r.id WHERE r.execution_id=? "
@@ -299,7 +330,7 @@ def _execution_response(db, execution, approval, pins):
         (execution["id"],),
     ):
         try:
-            _verify_visible_receipt(db, row, execution, pins)
+            verified[row["kind"]] = _verify_visible_receipt(db, row, execution, pins)
         except CopilotError:
             continue
         status = row["report_status"] or "PENDING"
@@ -326,6 +357,20 @@ def _execution_response(db, execution, approval, pins):
         conditions = load_verified_bundle(approval, allow_revoked=True).conditions
     except CopilotError:
         conditions = None
+    observation = None
+    activated_at = None
+    if "APPLY" in verified:
+        activated = datetime.fromisoformat(verified["APPLY"]["occurredAt"])
+        activated_at = utc_text(activated)
+    if conditions is not None and state == "CANARY_ACTIVE":
+        # A GET can explain a threshold, but only the worker may enqueue rollback.
+        observation = observation_summary(db, execution["id"], conditions, activated, now)
+    elif conditions is not None and state == "ROLLED_BACK":
+        # Never re-evaluate an old decision against a later clock or new observations.
+        trigger = verified["ROLLBACK"]["trigger"]
+        reason = trigger["reason"]
+        if "evaluatedAt" in trigger:
+            observation = trigger
     return {
         "executionId": execution["id"],
         "approvalId": execution["approval_id"],
@@ -333,9 +378,10 @@ def _execution_response(db, execution, approval, pins):
         "state": state,
         "revision": execution["revision"],
         "createdAt": execution["created_at"],
-        "activatedAt": execution["activated_at"],
+        "activatedAt": activated_at,
         "reason": reason,
         "conditions": conditions,
+        "observation": observation,
         "receipts": receipts,
     }
 
@@ -389,13 +435,13 @@ def mount_execution(router, context):
                 record_idempotency(
                     db, current, "START", request_id, idempotency_key, input_digest, execution["id"]
                 )
-            return _execution_response(db, execution, approval, pins)
+            return _execution_response(db, execution, approval, pins, context.now())
 
     @router.get("/executions/{execution_id}")
     def execution_detail(execution_id: str, http: Request, actor: Actor = Depends(principal)):
         with context.read(http, actor) as (db, current):
             execution, approval, pins = scoped_execution(context, db, current, execution_id)
-            return _execution_response(db, execution, approval, pins)
+            return _execution_response(db, execution, approval, pins, context.now())
 
     def verified_receipt(db, current, execution_id, receipt_id):
         execution, _, pins = scoped_execution(context, db, current, execution_id)
@@ -414,7 +460,13 @@ def mount_execution(router, context):
         from .receipts import public_receipt
 
         with context.read(http, actor) as (db, current):
-            return public_receipt(verified_receipt(db, current, execution_id, receipt_id))
+            payload = public_receipt(verified_receipt(db, current, execution_id, receipt_id))
+            # These are the exact bytes hashed by the PDF's JSON SHA-256 field.
+            return Response(
+                canonical(payload),
+                media_type="application/json",
+                headers={"Cache-Control": "no-store"},
+            )
 
     @router.get("/executions/{execution_id}/receipts/{receipt_id}/pdf")
     def pdf_receipt(

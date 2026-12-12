@@ -17,12 +17,13 @@ from .. import auth
 from ..schema import Actor
 from . import receipts
 from .api import CopilotContext
-from .canary import Observation, evaluate_canary
+from .canary import Observation, observation_summary
 from .execution import (
     action_input_digest,
     append_execution_event,
     approval_by_id,
     execution_by_id,
+    guard_target_available,
     operation_key,
 )
 from .impact import _policy_evidence, analysis_for
@@ -31,7 +32,6 @@ from .store import current_target, request_spec, verify_workspace, workspace_ide
 from .types import Clocks, CopilotError, ImpactLimits, canonical, digest, utc_text
 
 LEASE_SECONDS = 15
-MAX_OBSERVATIONS = 2048
 
 
 @dataclass(frozen=True)
@@ -142,11 +142,7 @@ def _leased(db, lease: Lease, now: datetime):
 
 
 def record_observation(db, execution_id: str, observation: Observation) -> bool:
-    if (observation.source, observation.outcome) not in {
-        ("fixture", "OK"),
-        ("fixture", "ERROR"),
-        ("eie", "CONFLICT"),
-    }:
+    if not observation.registered:
         raise ValueError("Unregistered canary observation")
     occurred = utc_text(observation.occurred_at)
     recorded = utc_text(observation.recorded_at)
@@ -205,52 +201,26 @@ def _monitor(db, now: datetime) -> None:
             team=request["team"],
             role="approver",
         )
-        if bundle.conditions.conflictThreshold is not None:
+        if bundle.conditions.conflictThreshold is not None and now < activated + timedelta(
+            seconds=bundle.conditions.activeTtlSeconds
+        ):
             clocks = Clocks(effectiveAt=now, knownAsOf=now)
             analysis = analysis_for(
                 actor, spec, spec.claimKeys[0], clocks, _policy_evidence(db, actor, spec, now)
             )
-            if analysis.state == "CONFLICT":
+            if analysis.state in ("CONFLICT", "SUPPORTED"):
                 signature = digest(
                     sorted((item.evidence_id, item.checksum) for item in analysis.citations)
                 )
+                # Preserve existing conflict IDs. Unchanged evidence counts only once.
+                if analysis.state == "SUPPORTED":
+                    signature = f"supported:{signature}"
                 record_observation(
-                    db, execution_id, Observation("eie", signature, "CONFLICT", now, now)
+                    db, execution_id, Observation("eie", signature, analysis.state, now, now)
                 )
-        observations = db.execute(
-            "SELECT source,event_id,kind,occurred_at,recorded_at FROM execution_events_v2 "
-            "WHERE execution_id=? AND occurred_at>=? AND occurred_at<=? AND recorded_at<=? "
-            "AND ((source='fixture' AND kind IN ('OK','ERROR')) OR (source='eie' AND kind='CONFLICT')) "
-            "ORDER BY occurred_at,source,event_id LIMIT ?",
-            (execution_id, utc_text(activated), utc_text(now), utc_text(now), MAX_OBSERVATIONS + 1),
-        ).fetchall()
-        over_budget = len(observations) > MAX_OBSERVATIONS
-        if over_budget:
-            observations = []
-        events = [
-            Observation(
-                row[0],
-                row[1],
-                row[2],
-                datetime.fromisoformat(row[3]),
-                datetime.fromisoformat(row[4]),
-            )
-            for row in observations
-        ]
-        evaluation = evaluate_canary(bundle.conditions, events, activated_at=activated, now=now)
-        if evaluation.trigger is None:
+        trigger = observation_summary(db, execution_id, bundle.conditions, activated, now)
+        if trigger["reason"] is None:
             continue
-        trigger = {
-            "reason": evaluation.trigger,
-            "reasons": evaluation.reasons,
-            "qualifiedSamples": evaluation.qualifiedSamples,
-            "errors": evaluation.errors,
-            "conflicts": evaluation.conflicts,
-        }
-        if over_budget:
-            trigger["observations"] = "OBSERVATION_BUDGET_EXCEEDED"
-        if evaluation.errorWindowEnd is not None:
-            trigger["errorWindowEnd"] = utc_text(evaluation.errorWindowEnd)
         db.execute(
             "INSERT INTO outbox_v2(execution_id,kind,operation_key,input_digest,status,lease_generation,"
             "next_attempt_at,trigger_json) VALUES(?,'ROLLBACK',?,?,'PENDING',0,?,?) "
@@ -263,7 +233,7 @@ def _monitor(db, now: datetime) -> None:
                 canonical(trigger),
             ),
         )
-        _state(db, execution_id, "ROLLBACK_PENDING", evaluation.trigger)
+        _state(db, execution_id, "ROLLBACK_PENDING", trigger["reason"])
 
 
 def _ensure(condition, code: str) -> None:
@@ -329,6 +299,13 @@ def _write_effect(db, lease: Lease, job, now: datetime) -> None:
         and job["input_digest"]
         == action_input_digest(approval["approval_digest"], lease.kind, apply_row),
         "ACTION_BINDING_MISMATCH",
+    )
+    guard_target_available(
+        db,
+        request,
+        bundle.targetRef,
+        execution_id=lease.execution_id,
+        rollback=lease.kind == "ROLLBACK",
     )
     target = current_target(db, actor, spec, now, effective_at=now)
     _ensure(
