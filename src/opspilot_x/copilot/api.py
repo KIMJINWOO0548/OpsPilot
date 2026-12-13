@@ -171,12 +171,13 @@ class CopilotContext:
 
     def detail(self, db, actor, request, http=None):
         result = self.visible_result(db, actor, request)
+        now = self.now()
         detached = request["latest_simulation_id"] is not None and result is None
         allowed = ["RUN_DRY_RUN"] if request["state"] == "REVIEW_PENDING" else []
         reasons = (
             ["REVIEW_REFRESH_REQUIRED"] if detached else list(result.reasonCodes) if result else []
         )
-        if result and self.now() >= result.validUntil:
+        if result and now >= result.validUntil:
             reasons.append("SIMULATION_EXPIRED")
         detail = {
             **request_head(request),
@@ -198,7 +199,7 @@ class CopilotContext:
         if self.phase >= 2:
             from .review import review_detail
 
-            return review_detail(self, db, actor, request, detail, http)
+            return review_detail(self, db, actor, request, detail, now, http)
         return detail
 
 
@@ -460,14 +461,16 @@ def mount_copilot(
 
                     now = context.now()
                     try:
-                        risk = inspect_review(context, db, current, row, result, now).risk
+                        view = inspect_review(context, db, current, row, result, now)
+                        trace = view.policy_trace(request_spec(row))
                     except CopilotError:
-                        risk = None
-                    if risk is not None:
+                        trace = None
+                    if trace is not None:
                         candidates = [
-                            (item.pin, now)
-                            for item in risk.keyEvidence
-                            if item.pin is not None and item.pin.pinId == source_pin
+                            (pin, point.knownAsOf)
+                            for point in (trace.requested, trace.reobserved, trace.current)
+                            for pin in point.pins
+                            if pin.pinId == source_pin
                         ]
                 for pin, cutoff in candidates[:1]:
                     for item in authorized_evidence(

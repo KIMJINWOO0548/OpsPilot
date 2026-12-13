@@ -14,7 +14,7 @@ from ..schema import Status
 Operation = Literal["set_alert_interval", "set_fixture_service_tier", "set_fixture_role_read"]
 Kind = Literal["CONFIG", "SQL", "PERMISSION"]
 Unit = Literal["settings", "jobs", "rows", "permissions"]
-POLICY_VERSION = "ops-v2-local-1"
+POLICY_VERSION = "ops-v2-local-2"
 CLAIM_KEY = "inspection_priority"
 ROLES = ("engineer", "approver")
 

@@ -105,10 +105,27 @@ try {
     await reviewer.setViewportSize({ width: 1280, height: 860 });
     await reviewer.reload();
     await reviewer.getByRole('heading', { name: '운영 코파일럿' }).waitFor();
+    await reviewer.keyboard.press('/');
+    const queueSearch = reviewer.getByRole('searchbox', {name: '불러온 요청 검색'});
+    assert.ok(await queueSearch.evaluate(el => el === document.activeElement));
+    const filters = reviewer.getByRole('group', {name: '불러온 요청 상태'});
+    await filters.getByRole('button', {name: '승인 완료'}).click();
+    assert.equal(await reviewer.getByRole('button', {name: new RegExp(highRiskReason)}).count(), 0);
+    await filters.getByRole('button', {name: '전체'}).click();
     await reviewer.getByRole('button', { name: new RegExp(highRiskReason) }).click();
     const approve = reviewer.getByRole('button', { name: '조건부 승인', exact: true });
     await approve.waitFor();
     assert.equal(await approve.isEnabled(), false);
+    await reviewer.getByText('최대 10분 후 원복', {exact: true}).waitFor();
+    const trace = reviewer.locator('.copilot-policy-trace');
+    await trace.locator('summary').click();
+    assert.equal(await trace.getByRole('listitem').count(), 3);
+    const pin = trace.getByRole('button', {name: /원문 열기/}).first();
+    await pin.click();
+    await reviewer.getByRole('heading', {name: '원문 발췌'}).waitFor();
+    await reviewer.keyboard.press('Escape');
+    assert.ok(await pin.evaluate(el => el === document.activeElement));
+    await trace.locator('summary').click();
     await capture(reviewer, 'review');
     for (const label of ['영향 대상과 전파 범위 확인', '현재 규정과 인용 근거 확인', '원복 범위와 조건 확인']) {
       // Checked state belongs to the server. A click alone cannot attest a review.
@@ -127,8 +144,11 @@ try {
     assert.equal(await approve.isEnabled(), false);
     await windowField.fill('10');
     assert.equal(await approve.isEnabled(), true);
+    await reviewer.getByText('최대 30초 후 원복', {exact: true}).waitFor();
     await reviewer.locator('[name=errorThresholdBps]').fill('');
     await reviewer.setViewportSize({ width: 390, height: 680 });
+    await reviewer.getByRole('button', {name: '승인 검토', exact: true}).click();
+    await reviewer.waitForFunction(() => document.activeElement?.id === 'copilot-review-title');
     await windowField.scrollIntoViewIfNeeded();
     await capture(reviewer, 'narrow');
     assert.equal(await reviewer.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true);

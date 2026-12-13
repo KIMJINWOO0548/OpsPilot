@@ -14,10 +14,12 @@ from .. import auth
 from ..schema import Actor, Analysis
 from .api import IdempotencyKey
 from .impact import ImpactSnapshot, analysis_for, load_impact_snapshot
+from .policy_trace import PolicyTrace, policy_point
 from .risk import RiskAssessment, assess_risk
 from .store import idempotent_result, record_idempotency, request_clocks, request_spec
 from .types import (
     POLICY_VERSION,
+    ChangeSpec,
     Clocks,
     CopilotError,
     DryRunResult,
@@ -141,9 +143,24 @@ class ReviewContext:
     risk: RiskAssessment
     historical: ImpactSnapshot
     current: ImpactSnapshot
+    previous: Analysis
     analysis: Analysis
     signature: str
     blockers: tuple[str, ...]
+
+    def policy_trace(self, spec: ChangeSpec) -> PolicyTrace:
+        # Isolate what changed through later discovery, then through business time.
+        clocks = Clocks(
+            effectiveAt=self.historical.clocks.effectiveAt, knownAsOf=self.current.clocks.knownAsOf
+        )
+        reobserved = analysis_for(
+            self.current.actor, spec, spec.claimKeys[0], clocks, self.current.evidence
+        )
+        return PolicyTrace(
+            requested=policy_point(self.previous, self.historical.evidence),
+            reobserved=policy_point(reobserved, self.current.evidence),
+            current=policy_point(self.analysis, self.current.evidence),
+        )
 
 
 def initialize_review(db) -> None:
@@ -181,7 +198,7 @@ def inspect_review(
         and result.computedAt <= now < result.validUntil
     ):
         blockers.append("SIMULATION_EXPIRED")
-    if analysis.state != "SUPPORTED" or signature != _signature(previous):
+    if signature != _signature(previous):
         blockers.append("CURRENT_EVIDENCE_CHANGED")
     if (
         current.target.revision != historical.target.revision
@@ -203,7 +220,7 @@ def inspect_review(
         blockers=tuple(blockers),
         current_evidence=current.evidence,
     )
-    return ReviewContext(risk, historical, current, analysis, signature, tuple(blockers))
+    return ReviewContext(risk, historical, current, previous, analysis, signature, tuple(blockers))
 
 
 def approval_by_id(db, request_id: str, approval_id: str):
@@ -283,6 +300,7 @@ def guard_current_approval(
     generation = _reviewer(db, request, actor)
     if (
         request["state"] != "APPROVED"
+        or bundle.policyVersion != POLICY_VERSION
         or request["review_version"] != bundle.reviewVersion
         or request["request_revision"] != bundle.requestRevision
         or actor.user_id != bundle.approverRef
@@ -357,14 +375,14 @@ def _approval_view(row):
     }
 
 
-def review_detail(context, db, actor, request, detail, http=None):
+def review_detail(context, db, actor, request, detail, now: datetime, http=None):
     result = detail["dryRun"]
     approval = active_approval(db, request["id"])
     actions = list(detail["allowedActions"])
     session = auth.session_identity(db, http.cookies.get(auth.COOKIE)) if http is not None else None
-    now = context.now()
     confirmed = _attested(db, request, session, result, now)
     risk = None
+    trace = None
     state = request["state"]
     execution_id = None
     may_change = True
@@ -393,7 +411,9 @@ def review_detail(context, db, actor, request, detail, http=None):
                 pass
     if result is not None:
         try:
-            risk = inspect_review(context, db, actor, request, result, now).risk
+            view = inspect_review(context, db, actor, request, result, now)
+            trace = view.policy_trace(detail["spec"])
+            risk = view.risk
         except CopilotError:
             risk = None
     if result is not None and eligible_reviewer(request, actor):
@@ -437,6 +457,7 @@ def review_detail(context, db, actor, request, detail, http=None):
         actions.append("CANCEL")
     detail.update(
         riskAssessment=risk,
+        policyTrace=trace,
         checklist={
             "definitionId": CHECKLIST_ID,
             "items": [{"id": item, "confirmed": item in confirmed} for item in CHECKLIST_ITEMS],

@@ -3,13 +3,17 @@
 Security invariant: authorization happens before any business filtering, scoring,
 reasoning or response construction. The local fixture store is a demo, not a DB RLS layer.
 """
+
 from __future__ import annotations
 
 import json
 import hashlib
 from importlib.resources import files
 
+from .precedence import resolve_precedence
 from .schema import Actor, Analysis, AnalyzeRequest, Citation, Evidence
+
+CYCLIC_PRECEDENCE = "Cyclic precedence among current approved instructions"
 
 
 def load_seed() -> list[Evidence]:
@@ -51,38 +55,54 @@ def evaluate(request: AnalyzeRequest, seed: list[Evidence] | None = None) -> Ana
         return Analysis(
             state="STALE" if stale else "INSUFFICIENT",
             recommended_action=None,
-            reason="No currently valid authorized evidence" if stale else "No sufficient authorized evidence",
-            citations=[], effective_at=request.effective_at, known_as_of=request.known_as_of,
+            reason="No currently valid authorized evidence"
+            if stale
+            else "No sufficient authorized evidence",
+            citations=[],
+            effective_at=request.effective_at,
+            known_as_of=request.known_as_of,
         )
 
-    # A later acknowledged record can supersede a known predecessor. Only within the
-    # authorized + available + temporally valid set, never based on inaccessible data.
-    overridden = {old for e in current for old in e.supersedes}
-    current = [e for e in current if e.evidence_id not in overridden]
-    # Approved SOP rules, not incident notes, can authorize a proposed maintenance action.
+    # A note cannot decide which of two conflicting approved instructions survives.
     authoritative = [e for e in current if e.authority == "approved_sop"]
     if not authoritative:
         return Analysis(
-            state="INSUFFICIENT", recommended_action=None,
+            state="INSUFFICIENT",
+            recommended_action=None,
             reason="No valid authoritative instruction",
-            citations=[], effective_at=request.effective_at, known_as_of=request.known_as_of,
+            citations=[],
+            effective_at=request.effective_at,
+            known_as_of=request.known_as_of,
         )
+    precedence = resolve_precedence(authoritative)
+    authoritative = [e for e in authoritative if e.evidence_id not in precedence.superseded]
     actions = {e.value for e in authoritative}
     citations = [
-        Citation(evidence_id=e.evidence_id, source_id=e.source_id,
-                 source_version=e.source_version, locator=e.locator, checksum=e.checksum)
+        Citation(
+            evidence_id=e.evidence_id,
+            source_id=e.source_id,
+            source_version=e.source_version,
+            locator=e.locator,
+            checksum=e.checksum,
+        )
         for e in sorted(authoritative, key=lambda x: x.evidence_id)
     ]
-    if len(actions) != 1:
+    if precedence.cyclic or len(actions) != 1:
         return Analysis(
-            state="CONFLICT", recommended_action=None,
-            reason="Conflicting authorized instructions with no unambiguous precedence",
-            citations=citations, effective_at=request.effective_at,
+            state="CONFLICT",
+            recommended_action=None,
+            reason=CYCLIC_PRECEDENCE
+            if precedence.cyclic
+            else "Conflicting authorized instructions with no unambiguous precedence",
+            citations=citations,
+            effective_at=request.effective_at,
             known_as_of=request.known_as_of,
         )
     return Analysis(
-        state="SUPPORTED", recommended_action=next(iter(actions)),
+        state="SUPPORTED",
+        recommended_action=next(iter(actions)),
         reason="One consistent authorized current instruction; approval still required",
-        citations=citations, effective_at=request.effective_at,
+        citations=citations,
+        effective_at=request.effective_at,
         known_as_of=request.known_as_of,
     )

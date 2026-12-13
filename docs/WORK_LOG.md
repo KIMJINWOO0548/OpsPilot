@@ -1,5 +1,17 @@
 # Dev / Research Work Log
 
+## 2026-12-13 — 규정 대체 관계와 시점별 검토 화면
+
+`main`의 `a28281e`에서 시작했다. 승인 SOP 두 개의 지침이 충돌할 때 사고 메모가 한쪽을 대체하면 다른 쪽이 권고됐다. 서로를 대체하는 SOP 두 개와 별도 지침 하나를 함께 넣어도 같은 일이 발생했다. 변경 전 신규 우선순위 테스트 6개 중 5개가 실패했다. 권한·관측·유효 시점 선필터 뒤 같은 유형의 대체 관계만 해석하고, 승인 SOP 순환은 지침 값이 같아도 보류하도록 변경했다. 이력과 모델의 인용 선택도 같은 규칙을 따른다.
+
+[화면과 재현 절차](design/POLICY_TRACE.md)에서 검토 시각을 한 번 읽고 요청 당시, 지금 자료로 본 요청 당시, 현재 적용 지침을 대조한다. 시점별 지침이 센서 진단, 수동 점검, 현장 점검으로 바뀌는 합성 요청을 Chrome에서 열었다. 두 번째 원문 확인과 Esc 복귀, 승인 보류, 320·390·768·1024·1100·1280·1440px에서 가로 넘침이 없음을 확인했다. 모바일에는 목록과 승인 영역으로 바로 이동하는 메뉴를 추가했다. 검토 정책은 `ops-v2-local-2`로 변경했다. 구버전 정책의 최초 적용 차단과 확정 영수증 보존은 정책 변경을 모의해 검증했다.
+
+- 시작 시 `python -m pytest -q`는 373개 통과, 4개 선택 검사 제외, Windows 데스크톱 재시작 `[None]` 1건이 준비 시간 초과로 실패했다. 같은 제한으로 해당 검사만 다시 실행해 통과했다. 기존 테스트와 시간 제한은 유지했다.
+- `python -m pytest -q tests/test_eie_precedence.py tests/test_eie.py tests/test_hybrid.py tests/test_evidence_store.py tests/test_eval_precedence.py tests/test_copilot_policy_trace.py tests/test_copilot_risk.py` 56개 통과. `python scripts/eval_precedence.py` 합성 18건, 기존 직접 대체 규칙에서 오권고 4건, 변경 후 0건. `python scripts/smoke_demo.py`, `python scripts/eval_smoke.py` 통과. Starlette TestClient의 httpx 사용 중단 예고가 남는다.
+- `ruff check src tests scripts`와 변경한 Python 파일 13개 `ruff format --check` 통과. Node 24.22.3에서 웹 단위 28개, `tsc --noEmit`, Vite 빌드 통과. 로그인 실패 후 재로그인, 근거 조사·비교·이력·충돌 잠금을 Chrome으로 확인했다. 로그인 화면의 Lighthouse 접근성은 한 번의 로컬 검사에서 100이었다. 다른 화면·성능 점수는 이 측정에 포함되지 않는다.
+- `COPILOT_VERIFY_PHASE=3`과 격리된 로컬 워커에서 `node tests/browser/copilot_v2.mjs` 통과. 상태 필터, 검색 단축키, 시점별 인용과 초점 복귀, 체크리스트, 30초 원복 조건, 별도 시작과 JSON·PDF 영수증을 확인했다.
+- 위 결과는 로컬 합성 과업에 한정된다. 공개 배포, 실제 운영 대상 실행, 외부 제품 간 과업 비교와 G0/G1 연구 수용을 포함하지 않는다.
+
 ## 2026-12-07 — 승인 검토와 원복 판정 근거 개선
 
 기준은 `main`의 `032a9d1`이다. [기준 커밋의 GitHub Actions](https://github.com/KIMJINWOO0548/OpsPilot/actions/runs/47784376103)에서 Windows·Ubuntu·컨테이너 3개 작업이 모두 성공했다. 후속 작업은 로컬 브랜치에서 진행했다. [설계와 재현 절차](design/COPILOT_DECISION_EVIDENCE.md) · [고위험 검토 화면](portfolio/copilot-review.png) · [원복 결과와 인용](portfolio/copilot-rollback.png)

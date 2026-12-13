@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 // @ts-expect-error Node's built-in runner does not require browser type declarations.
 import test from 'node:test';
 import {countText, createRequestScope, canRefreshDetail, executionNeedsRefresh, retryableWrite, reviewActionAvailable, reviewBinding, type DryRun} from './copilot-api.ts';
+import {canDisplaySource, comparisonCutoff, policyChanges, type PolicyPoint} from './copilot-api.ts';
 
 test('ignores detail and citation results after selection or session changes', () => {
   const scope = createRequestScope();
@@ -124,4 +125,40 @@ test('timeout checks each enabled signal and requires an EIE verdict even with s
   const service = rollbackSummary({...policy, conflictThreshold: null});
   assert.doesNotMatch(service.observation, /EIE/);
   assert.match(service.observation, /표본.*없으면 원복/);
+});
+
+const atRequest: PolicyPoint = {
+  effectiveAt: '2026-12-01T08:00:00Z', knownAsOf: '2026-12-01T08:00:00Z',
+  action: 'manual_inspection', state: 'SUPPORTED', reasonCode: 'CONSISTENT',
+  pins: ['a', 'b'].map(id => ({
+    evidenceId: id, sourceId: 'SOP', sourceVersion: '2', locator: 'p1', checksum: id, pinId: id,
+    instruction: 'manual_inspection', recordedAt: '2026-11-10T07:00:00Z',
+    validFrom: '2026-11-10T07:00:00Z', validTo: null, cycleMember: false,
+  })),
+};
+
+test('separates a later observation from the effect of advancing the business clock', () => {
+  const reobserved = {...atRequest, knownAsOf: '2026-12-01T09:00:00Z', pins: [...atRequest.pins].reverse()};
+  const current = {...reobserved, effectiveAt: reobserved.knownAsOf, pins: reobserved.pins.slice(1)};
+  assert.deepEqual(policyChanges(atRequest, reobserved), []);
+  assert.deepEqual(policyChanges(reobserved, current), ['pins']);
+  assert.deepEqual(policyChanges(current, {...current, reasonCode: 'PRECEDENCE_CYCLE',
+    state: 'CONFLICT', action: null}), ['state', 'action', 'reason']);
+});
+
+test('keeps an intermediate source only while a refreshed view still exposes the same pin and hash', () => {
+  const pin = atRequest.pins[0];
+  const empty = {...atRequest, pins: []};
+  const detail = {dryRun: null, policyTrace: {requested: empty, reobserved: atRequest, current: empty}};
+  assert.equal(canDisplaySource(detail, pin), true);
+  assert.equal(canDisplaySource(detail, {...pin, checksum: 'different'}), false);
+  assert.equal(canDisplaySource({...detail, policyTrace: null}, pin), false);
+});
+
+test('an observation within the request second preserves the server cutoff including fractional seconds', () => {
+  const requested = '2026-12-01T08:00:17.902317Z';
+  assert.equal(comparisonCutoff('2026-12-01T17:00:17', requested), requested);
+  assert.equal(comparisonCutoff('2026-12-01T17:00:18', requested), '2026-12-01T08:00:18.000Z');
+  assert.equal(comparisonCutoff('2026-12-01T17:01', requested), '2026-12-01T08:01:00.000Z');
+  assert.throws(() => comparisonCutoff('2026-12-01T17:00:16', requested), /KST/);
 });

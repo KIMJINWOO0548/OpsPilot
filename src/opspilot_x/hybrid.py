@@ -1,4 +1,5 @@
 """Bounded hybrid retrieval and read-only model drafts behind the EIE policy."""
+
 from __future__ import annotations
 
 import hashlib
@@ -32,6 +33,7 @@ class ModelSource(TypedDict):
     text: str
     action: str
     quote_start: NotRequired[int]
+
 
 ModelStatus = Literal[
     "DRAFT_READY",
@@ -76,23 +78,24 @@ class HybridAnalysis(BaseModel):
 
 
 def _current_evidence(request: AnalyzeRequest, candidates: list[Evidence]) -> list[Evidence]:
-    current = [
-        record for record in candidates
+    # evaluate() already resolved precedence. Only its canonical citations
+    # may be selected from this authorized, time-bounded list.
+    return [
+        record
+        for record in candidates
         if authorized(record, request.actor)
         and record.asset_id == request.asset_id
         and record.claim_key == request.claim_key
         and record.recorded_at <= request.known_as_of
         and effective_at(record, request.effective_at)
     ]
-    superseded = {evidence_id for record in current for evidence_id in record.supersedes}
-    return [record for record in current if record.evidence_id not in superseded]
 
 
 def _terms(text: str) -> list[str]:
     terms = re.findall(r"\w+", text.casefold())
     # Korean word endings differ between a question and instructions.
     for word in re.findall(r"[가-힣]+", text):
-        terms.extend("ko:" + word[index:index + 2] for index in range(len(word) - 1))
+        terms.extend("ko:" + word[index : index + 2] for index in range(len(word) - 1))
     return terms
 
 
@@ -117,7 +120,9 @@ def _passages(evidence: Evidence) -> Iterator[ModelSource]:
             if quote and quote not in seen:
                 seen.add(quote)
                 yield {
-                    "evidence_id": evidence.evidence_id, "text": quote, "action": evidence.value,
+                    "evidence_id": evidence.evidence_id,
+                    "text": quote,
+                    "action": evidence.value,
                     "quote_start": start + len(raw) - len(raw.lstrip()),
                 }
             if stop == end:
@@ -138,7 +143,9 @@ def _bm25(query: str, texts: list[str]) -> list[float]:
     k1, b = 1.2, 0.75
     return [
         sum(
-            inverse_frequency[term] * counts[term] * (k1 + 1)
+            inverse_frequency[term]
+            * counts[term]
+            * (k1 + 1)
             / (counts[term] + k1 * (1 - b + b * size / average_size))
             for term in sorted(query_terms.intersection(counts))
         )
@@ -147,11 +154,12 @@ def _bm25(query: str, texts: list[str]) -> list[float]:
 
 
 def _unit_vector(values: list[float], dimensions: int) -> list[float]:
-    if (not isinstance(values, list) or len(values) != dimensions
-            or not 1 <= dimensions <= 8192):
+    if not isinstance(values, list) or len(values) != dimensions or not 1 <= dimensions <= 8192:
         raise ModelUnavailable("Unexpected embedding dimensions")
-    if any(type(value) not in (int, float) or abs(value) > 1e100
-           or not math.isfinite(value) for value in values):
+    if any(
+        type(value) not in (int, float) or abs(value) > 1e100 or not math.isfinite(value)
+        for value in values
+    ):
         raise ModelUnavailable("Invalid embedding value")
     norm = math.hypot(*values)
     if not norm:
@@ -186,11 +194,14 @@ class HybridRag:
         # EIE evaluated the full applicable set, including records affecting supersession.
         # Its current authoritative SOPs are the sources eligible for a draft citation.
         current = [
-            record for record in _current_evidence(request, candidates)
+            record
+            for record in _current_evidence(request, candidates)
             if record.evidence_id in canonical and record.authority == "approved_sop"
         ]
-        if (len(current) > MAX_CANDIDATES
-                or sum(len(record.text) for record in current) > _MAX_AUTHORIZED_CHARS):
+        if (
+            len(current) > MAX_CANDIDATES
+            or sum(len(record.text) for record in current) > _MAX_AUTHORIZED_CHARS
+        ):
             return HybridAnalysis(analysis=analysis, model_status="CONTEXT_LIMIT")
         if len(current) != len(canonical) or any(
             canonical[record.evidence_id].checksum != record.checksum
@@ -223,25 +234,35 @@ class HybridRag:
         texts = [source["text"] for source in sources]
         lexical = _bm25(query, texts)
         tie_breakers = [
-            (not _ACTION_CUE.search(source["text"][:80]), source["evidence_id"], source["quote_start"])
+            (
+                not _ACTION_CUE.search(source["text"][:80]),
+                source["evidence_id"],
+                source["quote_start"],
+            )
             for source in sources
         ]
         # Lexical search covers every exact passage. Embed only the bounded shortlist.
-        order = sorted(range(len(sources)), key=lambda index: (-lexical[index], *tie_breakers[index]))
+        order = sorted(
+            range(len(sources)), key=lambda index: (-lexical[index], *tie_breakers[index])
+        )
         order = order[:_RERANK_PASSAGES]
         sources = [sources[index] for index in order]
         tie_breakers = [tie_breakers[index] for index in order]
         lexical = [lexical[index] for index in order]
-        search_instruction = "Instruct: Given a maintenance question, retrieve relevant policy evidence"
+        search_instruction = (
+            "Instruct: Given a maintenance question, retrieve relevant policy evidence"
+        )
         embedding_inputs: list[tuple[str, str | None]] = [
             (f"{search_instruction}\nQuery: {query}", None)
         ]
         embedding_inputs.extend((source["text"], source["evidence_id"]) for source in sources)
         vectors = []
         for start in range(0, len(embedding_inputs), EMBEDDING_BATCH):
-            batch = embedding_inputs[start:start + EMBEDDING_BATCH]
+            batch = embedding_inputs[start : start + EMBEDDING_BATCH]
             if self._observe_embedding is not None:
-                self._observe_embedding(tuple(source_id for _, source_id in batch if source_id is not None))
+                self._observe_embedding(
+                    tuple(source_id for _, source_id in batch if source_id is not None)
+                )
             result = self.embed([text for text, _ in batch])
             if not isinstance(result, list) or len(result) != len(batch):
                 raise ModelUnavailable("Unexpected embedding count")
@@ -249,9 +270,7 @@ class HybridRag:
         dimensions = len(vectors[0]) if isinstance(vectors[0], list) else 0
         query_vector = _unit_vector(vectors[0], dimensions)
         semantic = [
-            sum(q * x for q, x in zip(
-                query_vector, _unit_vector(vector, dimensions), strict=True
-            ))
+            sum(q * x for q, x in zip(query_vector, _unit_vector(vector, dimensions), strict=True))
             for vector in vectors[1:]
         ]
         scores = [0.0] * len(sources)
@@ -266,7 +285,8 @@ class HybridRag:
                 if include_zero or signals[index] > 0:
                     scores[index] += 1 / (60 + rank)
         return [
-            sources[index] for index in sorted(
+            sources[index]
+            for index in sorted(
                 range(len(sources)),
                 key=lambda index: (-scores[index], *tie_breakers[index]),
             )
@@ -285,7 +305,11 @@ class HybridRag:
         citations = []
         used = set()
         for item in proposed.citations:
-            if item.evidence_id in used or item.evidence_id not in canonical or not item.quote.strip():
+            if (
+                item.evidence_id in used
+                or item.evidence_id not in canonical
+                or not item.quote.strip()
+            ):
                 raise ValueError("Unexpected citation")
             offsets = set()
             for source in sources:
@@ -305,7 +329,11 @@ class HybridRag:
             if len(offsets) != 1:
                 raise ValueError("Quote does not match a unique source location")
             used.add(item.evidence_id)
-            citations.append(DraftCitation(
-                **canonical[item.evidence_id].model_dump(), quote=item.quote, quote_start=offsets.pop()
-            ))
+            citations.append(
+                DraftCitation(
+                    **canonical[item.evidence_id].model_dump(),
+                    quote=item.quote,
+                    quote_start=offsets.pop(),
+                )
+            )
         return HybridDraft(action=proposed.action, citations=citations)

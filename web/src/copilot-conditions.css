@@ -54,3 +54,14 @@
 
 .copilot-rollback-summary dt { color: var(--text-secondary); }
 .copilot-rollback-summary dd { margin: 0; font-weight: 550; }
+
+.copilot-exposure { margin: 0 0 16px; padding: 12px 14px; border-radius: 8px; background: var(--bg-app); font-size: 12px; }
+.copilot-approval .copilot-exposure { margin-top: 14px; }
+.copilot-exposure figcaption, .copilot-exposure p { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; justify-content: space-between; margin: 0; }
+.copilot-exposure figcaption { font-size: 13px; }
+.copilot-exposure strong { font-weight: 640; }
+.copilot-exposure-error { display: grid; align-items: center; min-height: 94px; color: #991b1b; }
+.copilot-exposure svg { display: block; margin: 3px 5px; width: calc(100% - 10px); overflow: visible; }
+.copilot-exposure p { color: var(--text-secondary); }
+.copilot-exposure p span { display: flex; align-items: center; gap: 6px; color: #92400e; }
+.copilot-exposure p span::before { content: ''; height: 10px; width: 2px; background: var(--status-warn); }

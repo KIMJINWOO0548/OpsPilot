@@ -1,4 +1,4 @@
-import {StrictMode,useEffect,useRef,useState,type FormEvent,type ReactNode} from 'react';
+import {StrictMode,useEffect,useRef,useState,type FormEvent} from 'react';
 import {createRoot} from 'react-dom/client';
 import {readGuidance,label,actionLabel,kstInput,toIso,formatTime,permissions,reasonLabel,freshForProposal,reviewComparisonInput,currentAnalysisInput,sameDraftRequest,type DraftAttempt,type Input} from './helpers';
 import './styles.css';
@@ -8,6 +8,7 @@ import {type ReviewAudit,type ReviewDocument} from './review-inspector';
 import {changedLines,type DiffLine} from './review-diff';
 import {findPdfReceipt} from './review-receipt';
 import {ReviewIcon} from './review-icons';
+import {Brand, Connection, Empty, InvestigationStart, SignIn} from './console-entry';
 import {capabilities, type Capabilities} from './copilot-api';
 import {CopilotWorkspace} from './copilot-workspace';
 type Session={user_id:string;role:string;tenant:string;team:string;csrf_token:string};
@@ -19,15 +20,29 @@ const privateRow=(row:ProposalRow):ProposalRow=>({proposal_id:row.proposal_id,st
 class ApiError extends Error {
  constructor(readonly status:number,message:string){super(message);}
 }
-const pages=[{id:'investigation',title:'근거 조사',en:'Investigation',icon:'⌕'},{id:'timeline',title:'근거 타임라인',en:'Evidence Timeline',icon:'▤'},{id:'approval',title:'승인함',en:'Approval Inbox',icon:'☑'},{id:'copilot',title:'코파일럿',en:'Change Review',icon:'◇'}] as const;
+const pages=[
+ {id:'investigation',title:'근거 조사',icon:'file'},
+ {id:'timeline',title:'근거 타임라인',icon:'history'},
+ {id:'approval',title:'승인함',icon:'inbox'},
+ {id:'copilot',title:'코파일럿',icon:'layers'},
+] as const;
 type Page=typeof pages[number]['id'];
 const hasCopilotLocation=()=>/^#copilot(?:\/|$)/.test(location.hash);
 const hasReviewDueFilter=(queue:ReviewQueue)=>queue==='overdue'||queue==='unscheduled';
 function Badge({state}:{state:string}){return <span className={`badge ${['SUPPORTED','APPROVED','SUCCEEDED','current','VALID'].includes(state)?'good':['CONFLICT','CONFLICTING','REJECTED','FAILED'].includes(state)?'bad':'warn'}`}><i/>{label(state)}</span>}
-function Empty({title,children}:{title:string;children:ReactNode}){return <div className="empty"><span className="empty-icon">▤</span><h3>{title}</h3><p>{children}</p></div>}
 function Details({data,title='원본 상세'}:{data:unknown;title?:string}){return <details className="raw"><summary>{title}</summary><pre>{JSON.stringify(data,null,2)}</pre></details>}
-function Brand(){return <span className="brand"><span className="brand-mark"><ReviewIcon name="layers" size={17}/></span>OpsPilot<span className="brand-x">-X</span></span>}
-function Citations({items}:{items:Citation[]}){return items.length?<div className="table-wrap"><table><thead><tr><th>근거 / 출처</th><th>버전</th><th>문서 위치</th><th>무결성</th></tr></thead><tbody>{items.map(c=><tr key={c.evidence_id}><td><strong>{c.evidence_id}</strong><small>{c.source_id}</small></td><td><span className="version">v{c.source_version}</span></td><td>{c.locator}</td><td><code title={c.checksum}>{c.checksum?.slice(0,12)}…</code></td></tr>)}</tbody></table></div>:<p className="inset muted">표시할 인용 근거가 없습니다.</p>}
+function Citations({items}:{items:Citation[]}) {
+ if(!items.length)return <p className="inset muted">표시할 인용 근거가 없습니다.</p>;
+ return <div className="table-wrap"><table>
+  <thead><tr><th>근거 / 출처</th><th>버전</th><th>문서 위치</th><th>무결성</th></tr></thead>
+  <tbody>{items.map(c=><tr key={c.evidence_id}>
+   <td><strong>{c.evidence_id}</strong><small>{c.source_id}</small></td>
+   <td data-label="버전"><span className="version">v{c.source_version}</span></td>
+   <td data-label="문서 위치">{c.locator}</td>
+   <td data-label="무결성"><code title={c.checksum}>{c.checksum?.slice(0,12)}…</code></td>
+  </tr>)}</tbody>
+ </table></div>;
+}
 function App(){
  const [session,setSession]=useState<Session|null>(null),[checking,setChecking]=useState(true),[busy,setBusy]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const [page,setPage]=useState<Page>(()=>hasCopilotLocation()?'copilot':'investigation'),[username,setUsername]=useState(''),[password,setPassword]=useState('');
@@ -48,6 +63,8 @@ function App(){
  const reviewHeading=useRef<HTMLHeadingElement>(null);
  const returningToReview=useRef(false);
  const approvalFeedback=useRef<HTMLDivElement>(null);
+ const historyHeading=useRef<HTMLHeadingElement>(null);
+ const showHistory=useRef(false);
  const sessionGeneration=useRef(0), detailGeneration=useRef(0), listGeneration=useRef(0);
  const restrictedAt=useRef(new Map<string,number>()), disclosureSequence=useRef(0), selectedId=useRef<string|null>(null);
  function clearData(){restrictedAt.current.clear();selectedId.current=null;queueFilter.current='all';++sessionGeneration.current;++detailGeneration.current;++listGeneration.current;setAssets([]);setAnalysis(null);setAnalyzedInput(null);setSelected(null);setInlineComparison(null);setDetailLoading(false);setAudit([]);setDocuments([]);setReceiptVerified(null);setProposals([]);setEvidence([]);setSearched(false);setComparison(null);setComparisonRequestId(null);setDraftAttempt(null);setHandoverReason('');setReviewDue('');setReviewQueue('all');setQueueAsOf(null);}
@@ -61,7 +78,15 @@ function App(){
    return {detail:'서버 응답을 읽을 수 없습니다.'};
   });
   if(generation!==sessionGeneration.current)throw new Error('세션이 변경되었습니다.');
-  if(!r.ok){if(r.status===401){setSession(null);clearData();}throw new ApiError(r.status,r.status===401?'세션이 만료되었습니다. 다시 로그인하세요.':r.status===403?'이 작업을 수행할 권한이 없습니다.':typeof data?.detail==='string'?data.detail:`요청 실패 (${r.status}). 입력과 서버 상태를 확인하세요.`);}
+  if(!r.ok){
+   if(r.status===401){
+    setSession(null);clearData();
+    throw new ApiError(401,path==='/api/v1/auth/login'
+     ?'로그인할 수 없습니다. 사용자 이름과 비밀번호를 확인하거나 잠시 후 다시 시도하세요.'
+     :'세션이 만료되었습니다. 다시 로그인하세요.');
+   }
+   throw new ApiError(r.status,r.status===403?'이 작업을 수행할 권한이 없습니다.':typeof data?.detail==='string'?data.detail:`요청 실패 (${r.status}). 입력과 서버 상태를 확인하세요.`);
+  }
   return data as T;
  }
  async function run(name:string,task:()=>Promise<unknown>){if(busy)return;setBusy(name);setError('');setNotice('');try{await task();}catch(e){setError(e instanceof Error?e.message:'연결에 실패했습니다. 서버 상태를 확인하세요.');}finally{setBusy('');}}
@@ -98,6 +123,11 @@ function App(){
   if(page==='approval'&&returningToReview.current){
    returningToReview.current=false;
    reviewHeading.current?.focus();
+  }
+  if(page==='timeline'&&showHistory.current){
+   showHistory.current=false;
+   historyHeading.current?.focus({preventScroll:true});
+   historyHeading.current?.scrollIntoView({block:'start'});
   }
  },[page]);
  useEffect(()=>{
@@ -412,22 +442,12 @@ function App(){
  const current=pages.find(p=>p.id===page)!;
  const freshProposal=!!analyzedInput&&freshForProposal(analyzedInput.effective_at,analyzedInput.known_as_of);
  if(checking)return <div className="boot" role="status">OpsPilot-X · 세션 확인 중…</div>;
- if(!session)return <main className="login-shell">
-  <section className="login-story"><Brand/><div>
-   <h1>운영 거버넌스 콘솔</h1>
-   <p>조치에 적용된 규정과 관측 시점을 확인하고,<br/>독립 승인으로 검토 결과를 기록하세요.</p>
-  </div><small>로컬 검증 환경 · 합성 자료 · 모의 실행</small></section>
-  <section className="login-form"><form onSubmit={event=>{event.preventDefault();void run('로그인',async()=>{
+ if(!session)return <SignIn username={username} password={password} busy={busy} error={error}
+  health={health} setUsername={setUsername} setPassword={setPassword}
+  onSubmit={event=>{event.preventDefault();void run('로그인',async()=>{
    const user=await api<Session>('/api/v1/auth/login',{username,password});
    clearData();setSession(user);setPassword('');
-  });}}>
-   <h2>워크스페이스 로그인</h2><p className="muted">관리자가 발급한 계정으로 로그인하세요.</p>
-   <label htmlFor="username">사용자 이름</label><input id="username" autoComplete="username" required value={username} onChange={event=>setUsername(event.target.value)}/>
-   <label htmlFor="password">비밀번호</label><input id="password" type="password" autoComplete="current-password" required value={password} onChange={event=>setPassword(event.target.value)}/>
-   <button className="primary full-width" disabled={!!busy}>{busy?`${busy} 중…`:'로그인'}</button>
-   {error&&<div role="alert" className="message error">{error}</div>}
-  </form></section>
- </main>;
+  });}}/>;
  const allowed=permissions(session.role,selected?.state??'',selected?.owner_user,session.user_id,selected?.decided_by,selected?.evidence_reviewable===true,{approver:selected?.assigned_approver,approvalValid:selected?.approval_valid});
  const guidance=selected?readGuidance(selected.guidance,selected.review_version):null;
  const hasAction=(action:string)=>guidance?.actions.includes(action)===true;
@@ -456,47 +476,233 @@ function App(){
   onExecute={simulateLoss=>void run(simulateLoss?'응답 유실 주입':'mock 실행',()=>mutateProposal('execute',{simulate_response_loss:simulateLoss}))}
   onReconcile={()=>void run('영수증 복구',()=>mutateProposal('reconcile',{}))}
   onHandover={handover} onHandoverReason={setHandoverReason}/>;
- return <div className="app-shell"><a className="skip" href="#workspace">본문으로 이동</a>
+ return <div className="app-shell">
+  <a className="skip" href="#workspace">본문으로 이동</a>
   <aside className="sidebar">
    <button className="brand-button" onClick={()=>setPage('investigation')} aria-label="OpsPilot-X 근거 조사"><Brand/></button>
-   <div className="workspace-switch"><span className="workspace-icon"><ReviewIcon name="layers"/></span><span>운영 검증 워크스페이스<small>{session.tenant} / {session.team}</small></span></div>
-   <nav aria-label="주 메뉴">{pages.filter(item=>item.id!=='copilot'||copilotPermissions).map(item=><button key={item.id} className={`nav-item ${page===item.id?'active':''}`}
-    onClick={()=>setPage(item.id)} aria-label={item.id==='copilot'?item.title:undefined} aria-current={page===item.id?'page':undefined}>
-    <ReviewIcon name={item.id==='investigation'?'file':item.id==='timeline'?'history':item.id==='copilot'?'layers':'inbox'}/>
-    <span>{item.title}<small>{item.en}</small></span>
-   </button>)}</nav>
-   <div className="sidebar-bottom"><div className="profile"><span className="avatar">{session.user_id.slice(0,2).toUpperCase()}</span>
-    <div><strong>{session.user_id}</strong><small>{session.role} · {session.team}</small></div>
+   <nav aria-label="주 메뉴">
+    {pages.filter(item=>item.id!=='copilot'||copilotPermissions).map(item=><button key={item.id}
+     className="nav-item" onClick={()=>setPage(item.id)} aria-current={page===item.id?'page':undefined}>
+     <ReviewIcon name={item.icon} size={17}/>{item.title}
+    </button>)}
+   </nav>
+   <div className="profile">
+    <span className="avatar" aria-hidden="true">{session.user_id.slice(0,2).toUpperCase()}</span>
+    <div><strong>{session.user_id}</strong><small>{session.role}</small></div>
     <button className="logout" aria-label="로그아웃" title="로그아웃" disabled={!!busy} onClick={()=>void run('로그아웃',signOut)}><ReviewIcon name="logout"/></button>
-   </div></div>
+   </div>
   </aside>
-  <div className="main-shell"><header className="topbar">
-   <div><span className="muted">워크스페이스</span><span className="breadcrumb">/</span><strong>{current.title}</strong></div>
-   <div className="topbar-right"><span className={`connection ${health?'connected':''}`}><i/>{health?'API 연결됨':health===false?'연결 확인 필요':'연결 확인 중'}</span><span className="env-label">LOCAL</span></div>
-  </header><main id="workspace" tabIndex={-1}>
-   <div className="page-heading"><div><h1>{current.title}</h1><p>{page==='investigation'?'현재의 판단을, 그 시점의 근거로 확인하세요.':'업무상 유효한 시간과 시스템이 알게 된 시간을 나란히 확인하세요.'}</p></div><span className="date-label">KST · UTC+09:00</span></div>
-   <div aria-live="polite" role="status">{busy&&<div className="message loading">{busy} 중…</div>}{notice&&<div className="message success">{notice}</div>}</div>
-   {error&&<div className="message error" role="alert">{error}<button aria-label="오류 닫기" onClick={()=>setError('')}>×</button></div>}
- {session.role==='engineer'&&draftAttempt&&<div className="info-strip"><span>◇</span><div><strong>처리 결과를 확인할 초안 요청</strong><p>{draftAttempt.request.asset_id} · 유효 {formatTime(draftAttempt.request.effective_at)} · 관측 {formatTime(draftAttempt.request.known_as_of)} KST{draftAttempt.review_due_at?` · 검토 기한 ${formatTime(draftAttempt.review_due_at)} KST`:''}</p><button className="text-button" disabled={!!busy} onClick={()=>void run('초안 요청 재시도',()=>submitDraft())}>저장된 초안 요청 재시도 →</button></div></div>}
- <form className="panel query-panel" onSubmit={page==='investigation'?analyze:e=>{e.preventDefault();void run('근거 검색',()=>searchEvidence(input()));}}><div className="panel-heading"><h2>조사 조건</h2><span className="muted">접근 가능한 근거만 조회합니다</span></div><div className="query-grid"><div><label htmlFor="asset">자산 ID</label><input id="asset" list="assets" maxLength={80} required value={asset} disabled={!!busy} onChange={e=>{setAsset(e.target.value);invalidate();}}/><datalist id="assets">{assets.map(a=><option key={a} value={a}/>)}</datalist></div><div><label htmlFor="query">문서 검색어</label><input id="query" maxLength={1000} placeholder="sensor, inspection, SOP-A103…" value={query} disabled={!!busy} onChange={e=>{setQuery(e.target.value);invalidate();}}/></div><div><label htmlFor="effective">유효 시점 <span title="업무상 이 시점에 유효한 근거">ⓘ</span></label><input id="effective" type="datetime-local" required value={effective} disabled={!!busy} onChange={e=>{setEffective(e.target.value);invalidate();}}/></div><div><label htmlFor="known">알려진 시점 <span title="시스템이 이 시점까지 관측한 근거">ⓘ</span></label><input id="known" type="datetime-local" required value={known} disabled={!!busy} onChange={e=>{setKnown(e.target.value);invalidate();}}/></div></div><div className="query-footer"><span className="muted">유효 시점 = 업무 기준 · 알려진 시점 = 당시 관측 기준</span><div className="button-row"><button type="button" className="secondary" disabled={!!busy} onClick={()=>{setEffective(kstInput());setKnown(kstInput());invalidate();}}>현재 시점</button><button className="primary" disabled={!!busy}>{page==='investigation'?'근거 분석 →':'근거 조회 →'}</button></div></div></form>
- {page==='investigation'&&<><div className="section-heading"><h2>판정 결과</h2><span className="muted">규칙 기반 근거 검증 · 생성형 답변 아님</span></div>{analysis?<><section className={`panel decision-panel ${analysis.state==='SUPPORTED'?'supported':'attention'}`}><div className="decision-top"><span className="decision-icon">{analysis.state==='SUPPORTED'?'✓':'!'}</span><div><Badge state={analysis.state}/><h2>{actionLabel(analysis.recommended_action)}</h2><p>{reasonLabel(analysis.reason)}</p></div><div className="decision-action">{session.role==='engineer'&&<label>검토 요청 기한 (KST, 선택)<input type="datetime-local" value={reviewDue} onChange={e=>setReviewDue(e.target.value)} disabled={!!busy||!!draftAttempt}/></label>}<button className="primary" disabled={!!busy||!!draftAttempt||analysis.state!=='SUPPORTED'||session.role!=='engineer'||!analyzedInput||!freshProposal} onClick={()=>{if(analyzedInput)void run('초안 생성',()=>submitDraft(analyzedInput));}}>작업 초안 생성 →</button><small>{!freshProposal?'과거·미래 시점 분석은 읽기 전용입니다. 현재 시점으로 다시 분석하세요.':session.role==='engineer'?'승인 전에는 실행되지 않습니다':'초안 생성은 engineer 권한이 필요합니다'}</small></div></div><div className="decision-meta"><span>자산 <strong>{analyzedInput?.asset_id}</strong></span><span>유효 <strong>{formatTime(analysis.effective_at)}</strong></span><span>관측 <strong>{formatTime(analysis.known_as_of)}</strong></span><span>인용 <strong>{analysis.citations.length}건</strong></span></div></section><section className="panel"><div className="panel-heading"><h2>판정에 사용한 근거 <span className="count">{analysis.citations.length}</span></h2><button className="text-button" onClick={()=>setPage('timeline')}>타임라인에서 보기 ↗</button></div><Citations items={analysis.citations}/><Details data={analysis} title="판정 원본 상세"/></section></>:<section className="panel"><Empty title="조사할 자산과 시점을 선택하세요">분석하면 판정, 권장 조치, 인용 근거를 이곳에서 확인할 수 있습니다.</Empty><div className="example-row"><span className="muted">합성 예시</span><button className="text-button" disabled={!!busy} onClick={()=>{setAsset('A-103');setEffective(kstInput());setKnown(kstInput());invalidate();}}>A-103 · 현재 근거</button><button className="text-button" disabled={!!busy} onClick={()=>{setAsset('A-104');setEffective('2026-09-20T10:00');setKnown('2026-09-20T10:00');invalidate();}}>A-104 · 과거 시점 재현</button></div></section>}<div className="info-strip"><span>◇</span><div><strong>근거가 일치해도 실행에는 별도 승인이 필요합니다.</strong><p>시간·권한·충돌 여부는 서버 정책으로 판정합니다. 검색어는 문서 검색에만 사용됩니다.</p></div></div></>}
- {page==='timeline'&&<section className="panel comparison-panel" aria-labelledby="comparison-heading">
-  <div className="panel-heading"><div><h2 id="comparison-heading">관측 시점 비교</h2><p className="comparison-intro">같은 업무 유효 시점에서, 나중에 알려진 근거가 판정을 바꿨는지 확인하세요.</p></div><span className="readonly-label">읽기 전용</span></div>
-  {comparisonRequestId&&<div className="comparison-review-context"><button className="secondary" disabled={!!busy} onClick={returnToReview}>← 요청 검토로 돌아가기</button><span>요청 <code>{comparisonRequestId.slice(0,14)}</code></span></div>}
-  <form className="comparison-form" onSubmit={compareTimes}>
-   <dl className="comparison-conditions"><div><dt>비교할 자산</dt><dd>{asset.trim()||'자산 ID를 입력하세요'}</dd></div><div><dt>고정할 업무 유효 시점</dt><dd>{effective?`${effective.replace('T',' ')} KST`:'유효 시점을 입력하세요'}</dd></div><div><dt>기준 관측 시점</dt><dd>{known?`${known.replace('T',' ')} KST`:'알려진 시점을 입력하세요'}</dd></div></dl>
-   <div className="comparison-controls"><div><label htmlFor="later-known">비교 관측 시점 (KST)</label><input id="later-known" type="datetime-local" required value={laterKnown} disabled={!!busy} aria-describedby="comparison-time-hint" onChange={e=>{setLaterKnown(e.target.value);setComparison(null);setNotice('');}}/><small id="comparison-time-hint">조사 조건의 알려진 시점과 같거나 이후로 선택하세요.</small></div><div className="button-row"><button type="button" className="secondary" disabled={!!busy} onClick={()=>{setAsset('A-104');setEffective('2026-09-20T10:00');setKnown('2026-09-20T10:00');setLaterKnown('2026-10-06T10:00');invalidate();setNotice('');}}>A-104 사후 정정 예시</button><button className="primary" disabled={!!busy}>두 시점 비교 →</button></div></div>
-   <p className="comparison-note">현재 접근 권한으로 비교합니다. 당시의 사용자 권한 이력은 재현하지 않습니다. 문서 검색어는 판정 비교에 사용되지 않습니다.</p>
-  </form>
-  {comparison?<div className="comparison-results">
-   <div className={`comparison-summary ${comparison.changed?'changed':''}`} role="status"><strong>{comparison.changed?'두 관측 시점의 판정 또는 인용 근거가 달라졌습니다.':'두 관측 시점의 판정과 인용 근거가 같습니다.'}</strong><p>{comparison.changes.state_changed?'판정 상태 변경':'판정 상태 유지'} · {comparison.changes.action_changed?'권장 조치 변경':'권장 조치 유지'}</p></div>
-   <div className="comparison-grid">{[{title:'기준 관측 시점',data:comparison.before},{title:'비교 관측 시점',data:comparison.after}].map(side=><section className="comparison-card" key={side.title} aria-label={side.title+' 판정'}><div className="comparison-card-heading"><h3>{side.title}</h3><p>{formatTime(side.data.known_as_of)} KST</p><Badge state={side.data.state}/><h4>{actionLabel(side.data.recommended_action)}</h4><p className="comparison-reason">{reasonLabel(side.data.reason)}</p></div><Citations items={side.data.citations}/></section>)}</div>
-   <div className="comparison-next-step"><div><strong>현재 작업 판단으로 이어가기</strong><p>과거 비교는 읽기 전용입니다. 같은 자산을 현재 유효·관측 시점으로 새로 분석한 뒤 초안을 검토하세요.</p></div><button className="primary" disabled={!!busy} onClick={()=>void run('현재 근거 재분석',analyzeCurrent)}>현재 근거로 새로 분석 →</button></div>
-   <div className="comparison-delta"><h3>인용 근거 변화</h3><p>각 시점의 판정에 사용한 근거를 비교합니다. 문서 삭제나 접근 권한 변경 이력을 뜻하지 않습니다.</p><div className="comparison-grid"><section aria-label="비교 시점에 새로 인용한 근거"><h4>비교 시점에 새로 인용 <span className="count">{comparison.changes.added_citations.length}</span></h4>{comparison.changes.added_citations.length?<Citations items={comparison.changes.added_citations}/>:<p className="inset muted">새로 인용한 근거가 없습니다.</p>}</section><section aria-label="기준 시점에만 인용한 근거"><h4>기준 시점에만 인용 <span className="count">{comparison.changes.removed_citations.length}</span></h4>{comparison.changes.removed_citations.length?<Citations items={comparison.changes.removed_citations}/>:<p className="inset muted">기준 시점에만 인용한 근거가 없습니다.</p>}</section></div></div>
-  </div>:<Empty title="관측 시점에 따른 판단의 변화를 비교하세요">기준 시점은 위 조사 조건에서, 비교 시점은 이 패널에서 정하세요. 비교해도 초안이나 작업은 생성되지 않습니다.</Empty>}
- </section>}
- {page==='timeline'&&<section className="panel"><div className="panel-heading"><h2>근거 이력 <span className="count">{evidence.length}</span></h2><span className="muted">유효 구간 + 관측 기록</span></div>{evidence.length?<><div className="timeline-legend"><span><i className="valid-line"/>업무상 유효 구간</span><span><i className="observed-dot"/>시스템 관측 시점</span><span>정정 이력은 supersedes로 연결됩니다</span></div><div className="table-wrap"><table className="timeline-table"><thead><tr><th>문서 / 근거</th><th>유효 시간축 (KST)</th><th>관측 시간축 (KST)</th><th>버전 / 상태</th></tr></thead><tbody>{evidence.map(e=><tr key={e.evidence_id}><td><strong>{e.source_id}</strong><small>{e.evidence_id}</small><p className="evidence-text">{e.text}</p><details><summary>출처·체크섬 상세</summary><dl><dt>권위</dt><dd>{e.authority}</dd><dt>위치</dt><dd>{e.locator}</dd><dt>체크섬</dt><dd className="hash">{e.checksum}</dd><dt>값</dt><dd>{e.value}</dd></dl></details></td><td><div className="time-axis"><span>{formatTime(e.valid_from)}</span><div className="valid-line"/><span>{e.valid_to?formatTime(e.valid_to):'종료 없음'}</span></div></td><td><div className="observed"><i className="observed-dot"/>{formatTime(e.recorded_at)}</div></td><td><span className="version">v{e.source_version}</span><div className="status-cell"><Badge state={e.temporal_status}/></div><small>{e.supersedes?.length?`대체: ${e.supersedes.join(", ")}`:'최초 기록 / 대체 대상 없음'}</small></td></tr>)}</tbody></table></div></>:<Empty title={searched?'조건에 맞는 근거가 없습니다':'근거의 두 시간을 살펴보세요'}>{searched?'자산, 검색어, 시점 또는 접근 권한을 확인하세요.':'조회하면 유효 구간과 관측 시점, 버전 간 대체 관계를 확인할 수 있습니다.'}</Empty>}</section>}
- <footer className="workspace-footer"><span>OpsPilot-X · 근거 검증 워크스페이스</span><span>합성 자료 · 결정적 정책 판정 · mock 실행</span></footer></main></div></div>;
+  <div className="main-shell">
+   <header className="topbar">
+    <div className="workspace-path"><ReviewIcon name="panel"/><span>{session.tenant}</span><span aria-hidden="true">/</span><strong>{session.team}</strong></div>
+    <Connection health={health}/>
+   </header>
+   <main id="workspace" tabIndex={-1}>
+    <div className="page-heading">
+     <div><h1>{current.title}</h1><p>{page==='investigation'?'자산에 적용되는 규정과 권장 조치를 확인하세요.':'같은 규정이 언제 유효했고 언제 관측됐는지 비교하세요.'}</p></div>
+     <span className="date-label"><ReviewIcon name="clock" size={15}/>KST · UTC+09:00</span>
+    </div>
+    <div aria-live="polite" role="status">
+     {busy&&<div className="message loading">{busy} 중…</div>}
+     {notice&&!busy&&<div className="message success"><ReviewIcon name="check"/>{notice}</div>}
+    </div>
+    {error&&<div className="message error" role="alert">
+     <ReviewIcon name="alert"/>{error}<button aria-label="오류 닫기" onClick={()=>setError('')}><ReviewIcon name="x"/></button>
+    </div>}
+    {session.role==='engineer'&&draftAttempt&&<div className="info-strip">
+     <ReviewIcon name="alert"/>
+     <div><strong>처리 결과를 확인할 초안 요청</strong>
+      <p>{draftAttempt.request.asset_id} · 유효 {formatTime(draftAttempt.request.effective_at)} · 관측 {formatTime(draftAttempt.request.known_as_of)} KST{draftAttempt.review_due_at?` · 검토 기한 ${formatTime(draftAttempt.review_due_at)} KST`:''}</p>
+      <button className="text-button" disabled={!!busy} onClick={()=>void run('초안 요청 재시도',()=>submitDraft())}>저장된 초안 요청 재시도 <ReviewIcon name="arrow"/></button>
+     </div>
+    </div>}
+    <form className="panel query-panel" onSubmit={page==='investigation'?analyze:event=>{event.preventDefault();void run('근거 검색',()=>searchEvidence(input()));}}>
+     <div className="panel-heading"><h2>조사 조건</h2>
+      <span className="query-access"><ReviewIcon name="lock" size={14}/>접근 가능한 근거만 조회합니다</span>
+     </div>
+     <div className="query-grid">
+      <div>
+       <label htmlFor="asset">자산 ID</label>
+       <input id="asset" list="assets" maxLength={80} required value={asset} disabled={!!busy} onChange={e=>{setAsset(e.target.value);invalidate();}}/>
+       <datalist id="assets">{assets.map(a=><option key={a} value={a}/>)}</datalist>
+      </div>
+      <div>
+       <label htmlFor="query">문서 검색어 <span>선택</span></label>
+       <input id="query" maxLength={1000} placeholder="sensor, SOP-A103" value={query} disabled={!!busy}
+        aria-describedby="query-help" onChange={e=>{setQuery(e.target.value);invalidate();}}/>
+      </div>
+      <div>
+       <label htmlFor="effective">유효 시점 <span>업무 기준</span></label>
+       <input id="effective" type="datetime-local" required value={effective} disabled={!!busy} onChange={e=>{setEffective(e.target.value);invalidate();}}/>
+      </div>
+      <div>
+       <label htmlFor="known">알려진 시점 <span>관측 기준</span></label>
+       <input id="known" type="datetime-local" required value={known} disabled={!!busy} onChange={e=>{setKnown(e.target.value);invalidate();}}/>
+      </div>
+     </div>
+     <div className="query-footer">
+      <span id="query-help" className="muted">검색어는 근거 이력만 필터링하며 판정에 영향을 주지 않습니다.</span>
+      <div className="button-row">
+       <button type="button" className="secondary" disabled={!!busy} onClick={()=>{const now=kstInput();setEffective(now);setKnown(now);invalidate();}}>
+        <ReviewIcon name="refresh" size={15}/>현재 시점
+       </button>
+       <button className="primary" disabled={!!busy}>{page==='investigation'?'근거 분석':'근거 조회'}<ReviewIcon name="arrow"/></button>
+      </div>
+     </div>
+    </form>
+    {page==='investigation'&&<>
+     <div className="section-heading"><h2>판정 결과</h2><span className="muted">규칙 기반 근거 검증</span></div>
+     {analysis?<><section className="panel decision-panel">
+      <div className="decision-top">
+       <div>
+        <Badge state={analysis.state}/>
+        <h2>{actionLabel(analysis.recommended_action)}</h2><p>{reasonLabel(analysis.reason)}</p>
+       </div>
+       <div className="decision-action">
+        {session.role==='engineer'&&<label>검토 요청 기한 (KST, 선택)<input type="datetime-local" value={reviewDue} onChange={e=>setReviewDue(e.target.value)} disabled={!!busy||!!draftAttempt}/></label>}
+        <button className="primary" aria-label="작업 초안 생성 →" disabled={!!busy||!!draftAttempt||analysis.state!=='SUPPORTED'||session.role!=='engineer'||!analyzedInput||!freshProposal}
+         onClick={()=>{if(analyzedInput)void run('초안 생성',()=>submitDraft(analyzedInput));}}>작업 초안 생성<ReviewIcon name="arrow"/></button>
+        <small>{!freshProposal?'과거·미래 시점 분석은 읽기 전용입니다. 현재 시점으로 다시 분석하세요.':session.role!=='engineer'?'초안 생성은 engineer 권한이 필요합니다':analysis.state==='SUPPORTED'?'승인 전에는 실행되지 않습니다':'근거가 일치해야 초안을 만들 수 있습니다.'}</small>
+       </div>
+      </div>
+      <div className="decision-meta">
+       <span>자산 <strong>{analyzedInput?.asset_id}</strong></span>
+       <span>유효 <strong>{formatTime(analysis.effective_at)}</strong></span>
+       <span>관측 <strong>{formatTime(analysis.known_as_of)}</strong></span>
+       <span>인용 <strong>{analysis.citations.length}건</strong></span>
+      </div>
+     </section>
+     <section className="panel">
+      <div className="panel-heading"><h2>판정에 사용한 근거 <span className="count">{analysis.citations.length}</span></h2>
+       <button className="text-button" onClick={()=>{showHistory.current=true;setPage('timeline');}}>타임라인에서 보기 <ReviewIcon name="arrow"/></button>
+      </div>
+      <Citations items={analysis.citations}/><Details data={analysis} title="판정 원본 상세"/>
+     </section></>:<InvestigationStart busy={!!busy}
+      onCurrent={()=>{const now=kstInput();setAsset('A-103');setEffective(now);setKnown(now);invalidate();}}
+      onHistorical={()=>{setAsset('A-104');setEffective('2026-09-20T10:00');setKnown('2026-09-20T10:00');invalidate();}}/>}
+     <div className="info-strip"><ReviewIcon name="shield" size={17}/>
+      <div><strong>근거가 일치해도 실행에는 별도 승인이 필요합니다.</strong><p>시간·권한·충돌 여부는 서버 정책으로 판정합니다.</p></div>
+     </div>
+    </>}
+    {page==='timeline'&&<>
+     <section className="panel comparison-panel" aria-labelledby="comparison-heading">
+      <div className="panel-heading">
+       <div>
+        <h2 id="comparison-heading">관측 시점 비교</h2>
+        <p className="comparison-intro">같은 업무 유효 시점에서 나중에 알려진 근거가 판정을 바꿨는지 확인하세요.</p>
+       </div>
+       <span className="readonly-label">읽기 전용</span>
+      </div>
+      {comparisonRequestId&&<div className="comparison-review-context">
+       <button className="secondary" disabled={!!busy} onClick={returnToReview}><ReviewIcon name="arrow"/>요청 검토로 돌아가기</button>
+       <span>요청 <code>{comparisonRequestId.slice(0,14)}</code></span>
+      </div>}
+      <form className="comparison-form" onSubmit={compareTimes}>
+       <dl className="comparison-conditions">
+        <div><dt>비교할 자산</dt><dd>{asset.trim()||'자산 ID를 입력하세요'}</dd></div>
+        <div><dt>고정할 업무 유효 시점</dt><dd>{effective?`${effective.replace('T',' ')} KST`:'유효 시점을 입력하세요'}</dd></div>
+        <div><dt>기준 관측 시점</dt><dd>{known?`${known.replace('T',' ')} KST`:'알려진 시점을 입력하세요'}</dd></div>
+       </dl>
+       <div className="comparison-controls">
+        <div>
+         <label htmlFor="later-known">비교 관측 시점 (KST)</label>
+         <input id="later-known" type="datetime-local" required value={laterKnown} disabled={!!busy} aria-describedby="comparison-time-hint"
+          onChange={e=>{setLaterKnown(e.target.value);setComparison(null);setNotice('');}}/>
+         <small id="comparison-time-hint">조사 조건의 알려진 시점과 같거나 이후로 선택하세요.</small>
+        </div>
+        <div className="button-row">
+         <button type="button" className="secondary" disabled={!!busy}
+          onClick={()=>{setAsset('A-104');setEffective('2026-09-20T10:00');setKnown('2026-09-20T10:00');setLaterKnown('2026-10-06T10:00');invalidate();}}>
+          A-104 사후 정정 예시
+         </button>
+         <button className="primary" disabled={!!busy}>두 시점 비교 <ReviewIcon name="arrow"/></button>
+        </div>
+       </div>
+       <p className="comparison-note">현재 접근 권한으로 비교합니다. 당시의 사용자 권한 이력은 재현하지 않습니다. 문서 검색어는 판정 비교에 사용되지 않습니다.</p>
+      </form>
+      {comparison?<div className="comparison-results">
+       <div className={`comparison-summary ${comparison.changed?'changed':''}`} role="status">
+        <strong>{comparison.changed?'두 관측 시점의 판정 또는 인용 근거가 달라졌습니다.':'두 관측 시점의 판정과 인용 근거가 같습니다.'}</strong>
+        <p>{comparison.changes.state_changed?'판정 상태 변경':'판정 상태 유지'} · {comparison.changes.action_changed?'권장 조치 변경':'권장 조치 유지'}</p>
+       </div>
+       <div className="comparison-grid">
+        {[{title:'기준 관측 시점',data:comparison.before},{title:'비교 관측 시점',data:comparison.after}].map(side=>
+         <section className="comparison-card" key={side.title} aria-label={side.title+' 판정'}>
+          <div className="comparison-card-heading">
+           <h3>{side.title}</h3><p>{formatTime(side.data.known_as_of)} KST</p>
+           <Badge state={side.data.state}/><h4>{actionLabel(side.data.recommended_action)}</h4>
+           <p className="comparison-reason">{reasonLabel(side.data.reason)}</p>
+          </div>
+          <details><summary>{side.title} 인용 근거 {side.data.citations.length}건</summary><Citations items={side.data.citations}/></details>
+         </section>
+        )}
+       </div>
+       <details className="comparison-delta">
+        <summary>인용 근거 변화 <span>새로 인용 {comparison.changes.added_citations.length}건 · 기준 시점에만 인용 {comparison.changes.removed_citations.length}건</span></summary>
+        <p>각 시점의 판정에 사용한 근거를 비교합니다. 문서 삭제나 접근 권한 변경 이력을 뜻하지 않습니다.</p>
+        <div className="comparison-grid">
+         <section aria-label="비교 시점에 새로 인용한 근거">
+          <h4>비교 시점에 새로 인용 <span className="count">{comparison.changes.added_citations.length}</span></h4>
+          {comparison.changes.added_citations.length?<Citations items={comparison.changes.added_citations}/>:<p className="inset muted">새로 인용한 근거가 없습니다.</p>}
+         </section>
+         <section aria-label="기준 시점에만 인용한 근거">
+          <h4>기준 시점에만 인용 <span className="count">{comparison.changes.removed_citations.length}</span></h4>
+          {comparison.changes.removed_citations.length?<Citations items={comparison.changes.removed_citations}/>:<p className="inset muted">기준 시점에만 인용한 근거가 없습니다.</p>}
+         </section>
+        </div>
+       </details>
+       <div className="comparison-next-step">
+        <div>
+         <strong>현재 작업 판단으로 이어가기</strong>
+         <p>과거 비교는 읽기 전용입니다. 같은 자산을 현재 유효·관측 시점으로 새로 분석한 뒤 초안을 검토하세요.</p>
+        </div>
+        <button className="primary" disabled={!!busy} onClick={()=>void run('현재 근거 재분석',analyzeCurrent)}>현재 근거로 새로 분석 <ReviewIcon name="arrow"/></button>
+       </div>
+      </div>:<Empty title="관측 시점에 따른 판단의 변화를 비교하세요">기준 시점은 위 조사 조건에서, 비교 시점은 이 패널에서 정하세요. 비교해도 초안이나 작업은 생성되지 않습니다.</Empty>}
+     </section>
+     <section className="panel">
+      <div className="panel-heading">
+       <h2 ref={historyHeading} tabIndex={-1} className="history-heading">근거 이력 <span className="count">{evidence.length}</span></h2>
+       <span className="muted">유효 구간 · 관측 기록</span>
+      </div>
+      {evidence.length?<><div className="timeline-legend">
+       <span><i className="valid-line"/>업무상 유효 구간</span>
+       <span><i className="observed-dot"/>시스템 관측 시점</span>
+       <span>정정 이력은 대체한 근거 ID로 연결됩니다</span>
+      </div>
+      <div className="table-wrap"><table className="timeline-table">
+       <thead><tr><th>문서 / 근거</th><th>유효 시간축 (KST)</th><th>관측 시간축 (KST)</th><th>버전 / 상태</th></tr></thead>
+       <tbody>{evidence.map(e=><tr key={e.evidence_id}>
+        <td>
+         <strong>{e.source_id}</strong><small>{e.evidence_id}</small>
+         <p className="evidence-text">{e.text}</p>
+         <details><summary>출처·체크섬 상세</summary><dl>
+          <dt>권위</dt><dd>{e.authority}</dd><dt>위치</dt><dd>{e.locator}</dd>
+          <dt>체크섬</dt><dd className="hash">{e.checksum}</dd><dt>값</dt><dd>{e.value}</dd>
+         </dl></details>
+        </td>
+        <td data-label="유효 시간축 (KST)"><div className="time-axis">
+         <span>{formatTime(e.valid_from)}</span><div className="valid-line"/><span>{e.valid_to?formatTime(e.valid_to):'종료 없음'}</span>
+        </div></td>
+        <td data-label="관측 시간축 (KST)"><div className="observed"><i className="observed-dot"/>{formatTime(e.recorded_at)}</div></td>
+        <td data-label="버전 / 상태">
+         <span className="version">v{e.source_version}</span>
+         <div className="status-cell"><Badge state={e.temporal_status}/></div>
+         <small>{e.supersedes?.length?`대체한 근거 ${e.supersedes.join(", ")}`:'대체 대상 없음'}</small>
+        </td>
+       </tr>)}</tbody>
+      </table></div></>:<Empty title={searched?'조건에 맞는 근거가 없습니다':'근거의 두 시간을 살펴보세요'}>
+       {searched?'자산, 검색어, 시점 또는 접근 권한을 확인하세요.':'조회하면 유효 구간과 관측 시점, 버전 간 대체 관계를 확인할 수 있습니다.'}
+      </Empty>}
+     </section>
+    </>}
+    <footer className="workspace-footer">
+     <span>OpsPilot-X · 근거 검증 워크스페이스</span>
+     <span>로컬 검증 환경 · 합성 자료 · 모의 실행</span>
+    </footer>
+   </main>
+  </div>
+ </div>;
 }
 createRoot(document.getElementById('root')!).render(<StrictMode><App/></StrictMode>);
 
