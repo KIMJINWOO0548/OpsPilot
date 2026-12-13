@@ -8,7 +8,7 @@ const recommendationNames = {
   APPROVE: '승인 권고', APPROVE_WITH_CONDITIONS: '조건부 승인 권고', HOLD: '보류 권고',
 };
 const conditionNames: Record<string, string> = {
-  LOCAL_CANARY: '격리된 카나리', EXPOSURE_LIMIT: '노출 시간 제한', VERIFIED_ROLLBACK: '검증된 원복 범위',
+  LOCAL_CANARY: '로컬 카나리', EXPOSURE_LIMIT: '적용 시간 제한', VERIFIED_ROLLBACK: '원복 범위 확인',
 };
 const checklistNames: Record<string, string> = {
   'impact-scope': '영향 대상과 전파 범위 확인',
@@ -39,10 +39,10 @@ function RollbackSummary({conditions}: {conditions: ReviewConditions}) {
   return <div className="copilot-rollback-summary">
     <strong>자동 원복 조건</strong>
     <dl>
-      <div><dt>활성 TTL</dt><dd>{summary.ttl}</dd></div>
+      <div><dt>적용 시간</dt><dd>{summary.ttl}</dd></div>
       <div><dt>관측 기준</dt><dd>{summary.observation}</dd></div>
       <div><dt>오류율</dt><dd>{summary.errorRate}</dd></div>
-      <div><dt>EIE 충돌</dt><dd>{summary.conflict}</dd></div>
+      <div><dt>규정 충돌</dt><dd>{summary.conflict}</dd></div>
     </dl>
   </div>;
 }
@@ -65,7 +65,7 @@ function ExposureTimeline({conditions}: {conditions: ReviewConditions}) {
       <circle cx="100%" cy="12" r="4" fill="currentColor"/>
       {showDeadline && <line x1={`${100 * deadline / ttl}%`} x2={`${100 * deadline / ttl}%`} y1="2" y2="22" stroke="var(--status-warn)" strokeWidth="2"/>}
     </svg>
-    <p>{monitoring ? `${window}초마다 집계` : 'TTL만 적용'}{showDeadline && <span>관측 기한 {deadline}초</span>}</p>
+    <p>{monitoring ? `${window}초마다 집계` : '시간 만료 시에만 원복'}{showDeadline && <span>관측 기한 {deadline}초</span>}</p>
   </figure>;
 }
 
@@ -86,7 +86,7 @@ function ConditionsForm({disabled, onConfirm}: {disabled: boolean; onConfirm: (c
     onInput={event => setConditions(conditionsFrom(event.currentTarget))}>
     <fieldset disabled={disabled}>
       <legend>조건부 승인 설정</legend>
-      {invalid ? <p className="copilot-exposure copilot-exposure-error">입력한 조건을 확인하면 원복 시간이 표시됩니다.</p> :
+      {invalid ? <p className="copilot-exposure copilot-exposure-error">입력 오류를 수정하면 원복 시간을 확인할 수 있습니다.</p> :
         <ExposureTimeline conditions={conditions}/>}
       <div className="copilot-fields copilot-condition-fields">
         {conditionFields.map(({name, label, min, max, optional}) => {
@@ -157,7 +157,7 @@ export function CopilotReview({detail, phase, busy, onCommand, onSource}: Args) 
         <i aria-hidden="true"><i/><i/><i/></i>{risk.riskLevel === 'High' ? '고위험' : risk.riskLevel === 'Medium' ? '중위험' : '저위험'}</span>}
     </header>
     {!approval && detail.assigneeRef && <p className="copilot-note">검토 담당자 {detail.assigneeRef}</p>}
-    {!risk && !approval && <p className="copilot-note">{detail.executionId ? '현재 권한으로 승인 근거를 확인할 수 없습니다.' : '영향도를 계산한 뒤 위험 권고를 확인할 수 있습니다.'}</p>}
+    {!risk && !approval && <p className="copilot-note">{detail.executionId ? '현재 권한으로 승인 근거를 확인할 수 없습니다.' : '영향도를 계산하면 위험 등급과 권고를 확인할 수 있습니다.'}</p>}
     {risk && <>
       <div className="copilot-verdict"><ReviewIcon name={risk.recommendation === 'HOLD' ? 'lock' : 'spark'} size={21}/>
         {recommendationNames[risk.recommendation]}</div>
@@ -170,7 +170,7 @@ export function CopilotReview({detail, phase, busy, onCommand, onSource}: Args) 
       {risk.requiredConditions.length > 0 && <p className="copilot-note copilot-requirements"><ReviewIcon name="shield" size={15}/>{risk.requiredConditions.map(code => conditionNames[code] ?? code).join(' · ')}</p>}
       {detail.state === 'REVIEW_PENDING' && detail.reviewGate === 'CHECKLIST_REQUIRED' && !canCheck && <p className="copilot-note">독립 승인자의 항목별 확인이 필요합니다.</p>}
       {detail.state === 'REVIEW_PENDING' && risk.riskLevel === 'High' && checklist && checklist.items.length > 0 && <fieldset className="copilot-checklist" disabled={busy || !canCheck}>
-        <legend>고위험 확인 <span className="review-mono">{checklist.items.filter(item => item.confirmed).length} / {checklist.items.length}</span></legend>
+        <legend>승인 전 필수 확인 <span className="review-mono">{checklist.items.filter(item => item.confirmed).length} / {checklist.items.length}</span></legend>
         {checklist.items.map(item => <label key={item.id}>
           <input type="checkbox" checked={item.confirmed} disabled={item.confirmed} onChange={() => onCommand({
             path: 'checklist', payload: {checklistDefinitionId: checklist.definitionId, itemId: item.id},

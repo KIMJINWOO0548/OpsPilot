@@ -532,16 +532,16 @@ function App(){
         aria-describedby="query-help" onChange={e=>{setQuery(e.target.value);invalidate();}}/>
       </div>
       <div>
-       <label htmlFor="effective">유효 시점 <span>업무 기준</span></label>
+       <label htmlFor="effective">유효 시점 <span>규정 적용 기준</span></label>
        <input id="effective" type="datetime-local" required value={effective} disabled={!!busy} onChange={e=>{setEffective(e.target.value);invalidate();}}/>
       </div>
       <div>
-       <label htmlFor="known">알려진 시점 <span>관측 기준</span></label>
+       <label htmlFor="known">관측 시점 <span>자료 기록 기준</span></label>
        <input id="known" type="datetime-local" required value={known} disabled={!!busy} onChange={e=>{setKnown(e.target.value);invalidate();}}/>
       </div>
      </div>
      <div className="query-footer">
-      <span id="query-help" className="muted">검색어는 근거 이력만 필터링하며 판정에 영향을 주지 않습니다.</span>
+      <span id="query-help" className="muted">검색어는 근거 이력만 좁혀 보여 줍니다. 판정은 바뀌지 않습니다.</span>
       <div className="button-row">
        <button type="button" className="secondary" disabled={!!busy} onClick={()=>{const now=kstInput();setEffective(now);setKnown(now);invalidate();}}>
         <ReviewIcon name="refresh" size={15}/>현재 시점
@@ -589,7 +589,7 @@ function App(){
       <div className="panel-heading">
        <div>
         <h2 id="comparison-heading">관측 시점 비교</h2>
-        <p className="comparison-intro">같은 업무 유효 시점에서 나중에 알려진 근거가 판정을 바꿨는지 확인하세요.</p>
+        <p className="comparison-intro">유효 시점을 고정하고 나중에 기록된 근거가 판정을 바꿨는지 확인하세요.</p>
        </div>
        <span className="readonly-label">읽기 전용</span>
       </div>
@@ -601,14 +601,14 @@ function App(){
        <dl className="comparison-conditions">
         <div><dt>비교할 자산</dt><dd>{asset.trim()||'자산 ID를 입력하세요'}</dd></div>
         <div><dt>고정할 업무 유효 시점</dt><dd>{effective?`${effective.replace('T',' ')} KST`:'유효 시점을 입력하세요'}</dd></div>
-        <div><dt>기준 관측 시점</dt><dd>{known?`${known.replace('T',' ')} KST`:'알려진 시점을 입력하세요'}</dd></div>
+        <div><dt>기준 관측 시점</dt><dd>{known?`${known.replace('T',' ')} KST`:'관측 시점을 입력하세요'}</dd></div>
        </dl>
        <div className="comparison-controls">
         <div>
          <label htmlFor="later-known">비교 관측 시점 (KST)</label>
          <input id="later-known" type="datetime-local" required value={laterKnown} disabled={!!busy} aria-describedby="comparison-time-hint"
           onChange={e=>{setLaterKnown(e.target.value);setComparison(null);setNotice('');}}/>
-         <small id="comparison-time-hint">조사 조건의 알려진 시점과 같거나 이후로 선택하세요.</small>
+         <small id="comparison-time-hint">기준 관측 시점과 같거나 그보다 늦은 시각을 선택하세요.</small>
         </div>
         <div className="button-row">
          <button type="button" className="secondary" disabled={!!busy}

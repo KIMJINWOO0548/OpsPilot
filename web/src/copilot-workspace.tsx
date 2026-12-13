@@ -429,7 +429,7 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
       if (!request.current()) return;
       dryAttempt.current = null;
       await open(id, true);
-      if (request.current()) setStatus('영향도 검증이 끝났습니다.');
+      if (request.current()) setStatus('영향도 계산이 끝났습니다.');
     } catch (cause) {
       if (!request.current()) return;
       if (cause instanceof CopilotApiError && cause.status === 409) {
@@ -477,7 +477,7 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
       setSource(null);
       setComparison(null);
       setDetail(old => old && canRefreshDetail(old, next) ? next : old);
-      setStatus(command.path === 'checklist' ? '검토 확인을 기록했습니다.' : '독립 검토 기록을 저장했습니다.');
+      setStatus(command.path === 'checklist' ? '체크리스트에 반영했습니다.' : '독립 검토 기록을 저장했습니다.');
       syncRow(next);
     } catch (cause) {
       if (!request.current()) return;
@@ -599,7 +599,7 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
           </nav>}
           {!detail && <section className="copilot-card copilot-placeholder"><ReviewIcon name="inbox" size={26}/>
             <h2>{loading || listing ? '요청 확인 중' : rows.length ? '검토할 요청을 선택하세요' : '등록된 변경 요청이 없습니다'}</h2>
-            {!loading && !listing && <p className="copilot-note">{rows.length ? '변경 전후와 적용 규정, 원복 조건을 함께 확인할 수 있습니다.' : canCreate ? '새 변경 요청을 등록하면 실제 적용 전에 영향도를 계산할 수 있습니다.' : '새 요청이 등록되면 목록을 갱신하세요.'}</p>}
+            {!loading && !listing && <p className="copilot-note">{rows.length ? '변경 전후와 적용 규정, 원복 조건을 함께 확인할 수 있습니다.' : canCreate ? '새 변경 요청을 등록하면 승인 전에 영향도를 계산할 수 있습니다.' : '새 요청이 등록되면 목록을 갱신하세요.'}</p>}
           </section>}
           {detail && <>
             <div className="copilot-analysis">

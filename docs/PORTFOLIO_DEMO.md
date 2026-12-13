@@ -1,10 +1,25 @@
 # OpsPilot-X 시연
 
-## 브라우저 콘솔
+## 운영 코파일럿 v2
 
-![OpsPilot-X 승인함 합성 시연. 인용 원문 열기, 충돌 잠금과 변경 줄 확인, 독립 승인과 PDF 내보내기](portfolio/opspilot-web-demo.gif)
+요청 당시의 판단이 지금도 유효할까요? 첫 요청에서는 정정된 점검 지침을 읽고 보류 권고를 확인합니다. 두 번째 요청에서는 읽기 권한을 얼마나 오래 허용할지 정하고 원복 증빙을 확인합니다.
 
-Stageshow로 원문·충돌·영수증에 초점을 맞춘 애니메이션을 구성했습니다. 장면의 규정, 조치, 영수증은 격리된 로컬 검증에서 사용한 합성 사례에 따릅니다. [편집 가능한 장면과 재생 방법](../web/demo/REHEARSAL.md) · [브라우저 실행 가이드](DEPLOYMENT.md)
+[![점검 지침의 정정 원문과 보류 권고. 클릭하면 MP4를 엽니다.](portfolio/opspilot-web-preview.png)](portfolio/opspilot-web-demo.mp4)
+
+[28초 MP4](portfolio/opspilot-web-demo.mp4) · [반복 재생 GIF](portfolio/opspilot-web-demo.gif) · [모바일 미리보기](portfolio/opspilot-web-preview-mobile.png) · [Stageshow 소스와 재생 방법](../web/demo/REHEARSAL.md)
+
+| 장면 | 검토자가 확인할 내용 | 실제 콘솔 |
+| --- | --- | --- |
+| 시점 비교 | 09시에 알 수 있던 지침은 센서 진단 우선입니다. 09시 12분에 기록된 정정을 반영하면 같은 09시의 지침은 수동 점검입니다. 09시 30분에는 현장 점검이 우선입니다. | [원문 발췌](portfolio/copilot-trace.png) · [모바일](portfolio/copilot-trace-mobile.png) |
+| 승인 검토 | 다른 요청을 열어 모의 역할의 읽기 권한이 어떻게 달라지는지 확인합니다. 영향 범위, 규정과 인용, 원복 조건을 모두 확인하면 조건부 승인이 가능합니다. | [고위험 검토](portfolio/copilot-review.png) · [30초 설정](portfolio/copilot-narrow.png) |
+| 모의 실행 | 승인 뒤에도 권한은 그대로입니다. 승인한 검토자가 **카나리 시작**을 누르면 워커가 모의 대상에 적용합니다. | [직접 실행하기](DEPLOYMENT.md#원복-판정-확인) |
+| 원복 증빙 | 이 사례에서는 규정 충돌 없이 최대 적용 시간 30초가 지나 권한이 회수됩니다. 원복 사유와 승인 조건을 JSON 및 PDF에서 확인합니다. | [원복 판정 근거](portfolio/copilot-rollback.png) |
+
+영상은 합성 사례를 Stageshow로 재구성했습니다. 설명을 위해 시각과 식별자를 고정하고 대기 시간을 압축했습니다. 영상 재생 중에는 서버에 요청을 보내거나 파일을 저장하지 않습니다. 표에 연결된 화면은 별도 SQLite 작업공간에서 실제 콘솔을 실행해 확인한 결과입니다. [시점 비교의 의미](design/POLICY_TRACE.md) · [실행과 영수증 검증 절차](design/COPILOT_DECISION_EVIDENCE.md)
+
+## 웹 승인함 v1
+
+[16초 승인함 시연](portfolio/opspilot-approval-demo.gif) · [로그인](portfolio/console-login.png) · [근거 조사](portfolio/console-investigation.png) · [브라우저 실행 가이드](DEPLOYMENT.md)
 
 1. **인용 원문 확인.** A-201의 검증된 인용을 누르면 상세 검증 탭이 이력에서 원문으로 바뀌고 인용 구문이 강조됩니다.
 2. **규정 충돌 확인.** A-202의 승인 버튼이 잠긴 상태에서 두 관측 시점 사이에 삭제되거나 추가된 규정 줄을 확인합니다.
@@ -32,6 +47,6 @@ Stageshow로 원문·충돌·영수증에 초점을 맞춘 애니메이션을 �
 
 ### Windows 검증 범위
 
-- 감자 PC의 Windows x64 포터블 번들에서 합성 문서 31건을 사용했습니다. 대체 검토자가 입력한 인계 사유가 감사에 남았고, 응답 유실 후 같은 영수증을 열었습니다. 재시작 전후 PDF 두 파일의 SHA-256이 일치했습니다.
+- Windows x64 포터블 번들에서 합성 문서 31건을 사용했습니다. 대체 검토자가 입력한 인계 사유가 감사에 남았고, 응답 유실 후 같은 영수증을 열었습니다. 재시작 전후 PDF 두 파일의 SHA-256이 일치했습니다.
 - 소스 검사와 Windows x64 빌드를 통과했습니다. Windows 전체 pytest는 294건 통과, 4건 건너뜀, 소켓 초기화 `WinError 10014`로 실패 14건과 오류 5건을 기록했습니다. 실패·오류 19건은 별도 재실행에서 모두 통과했습니다.
 - 새 합성 승인 PDF의 한글 조치명과 출처 위치를 Poppler에서 렌더링하고 독립 파서로 텍스트를 대조했습니다. 앱 재시작과 재시도 후에도 영수증과 PDF 바이트가 동일했습니다. 조직 공유 환경은 이번 로컬 검증 범위 밖입니다.

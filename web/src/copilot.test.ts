@@ -112,7 +112,7 @@ test('preview shows the first error count over the limit at the minimum sample s
 test('preview distinguishes an early TTL from timeout on a missing closed sample window', () => {
   const earlyTtl = {...policy, activeTtlSeconds: 30, observationWindowSeconds: 10};
   assert.match(rollbackSummary(earlyTtl).observation, /180초.*TTL/);
-  assert.match(rollbackSummary(policy).observation, /180초.*창/);
+  assert.match(rollbackSummary(policy).observation, /180초.*최소 표본을 채운 집계 구간이 없거나 EIE 판정이 없으면 원복/);
 });
 
 test('timeout checks each enabled signal and requires an EIE verdict even with service samples', () => {

@@ -13,7 +13,7 @@ const states: Record<string, string> = {
 };
 const reasons: Record<string, string> = {
   TTL_EXPIRED: '승인된 활성 시간이 지났습니다.', ERROR_THRESHOLD: '오류율이 승인 임계치를 초과했습니다.',
-  CONFIRMED_CONFLICT: '승인 조건에 정의된 규정 충돌이 확인되었습니다.', OBSERVATION_TIMEOUT: '관측 마감까지 충분한 표본을 얻지 못했습니다.',
+  CONFIRMED_CONFLICT: '규정 충돌 건수가 승인한 임계치를 초과했습니다.', OBSERVATION_TIMEOUT: '관측 기한까지 필요한 작업 표본 또는 규정 판정을 확보하지 못했습니다.',
   RECEIPT_UNAVAILABLE: '저장된 효과 영수증을 대조할 수 없습니다.', VERIFY_OPERATION_RECEIPT: '기존 효과의 영수증을 대조하고 있습니다.',
   APPLICATION_PROOF_MISSING: '적용 증빙을 확인할 수 없어 원복을 보류했습니다.',
   APPLICATION_PROOF_UNVERIFIED: '적용 증빙을 검증할 수 없어 원복을 보류했습니다.',
@@ -40,7 +40,7 @@ function ObservationPanel({data, finished}: {data: CanaryObservation; finished: 
     {!finished && data.reasons.length > 0 && <p className="copilot-notice">원복 조건에 도달했습니다. 워커의 처리 결과를 기다리고 있습니다.</p>}
     {data.reasons.slice(finished ? 1 : 0).map(reason => <p className="copilot-note" key={reason}>{reasons[reason] ?? reason}</p>)}
     <dl className="copilot-clocks">
-      <div><dt>활성 TTL 만료</dt><dd><Timestamp value={data.activeUntil}/></dd></div>
+      <div><dt>최대 적용 시간 만료</dt><dd><Timestamp value={data.activeUntil}/></dd></div>
       {useMetrics && <div><dt>관측 기한</dt><dd><Timestamp value={data.observationDeadline}/></dd></div>}
     </dl>
     {useMetrics && <>
@@ -214,7 +214,7 @@ export function CopilotExecution({detail, client, busy, onRefreshDetail, onAcces
     <div className="copilot-announcement" role="status">{notice}</div>
     {error && <p className="copilot-error" role="alert">{error}</p>}
     {!execution && <p className="copilot-note">{executionId ? '서버 실행 상태를 확인하고 있습니다.' :
-      canStart ? '승인한 조건으로 로컬 대상에만 적용합니다.' :
+      canStart ? '‘카나리 시작’을 누르면 승인한 조건으로 모의 대상에만 적용합니다.' :
       detail.reasonCodes.includes('TARGET_CANARY_LOCKED') ? '같은 대상의 이전 실행 결과를 확인한 뒤 다시 검토하세요.' :
       '승인한 검토자의 기존 세션과 유효한 승인 기록이 있어야 시작할 수 있습니다.'}</p>}
     {execution && <>

@@ -1,28 +1,28 @@
 # OpsPilot-X
 
-**운영 규정의 권한·버전·충돌을 확인하고, 독립 승인으로 확정한 조치를 PDF와 영수증으로 남기는 AI 운영 콘솔입니다.** IT 운영팀이 “지금 이 조치를 해도 되는가, 당시 근거는 무엇이었는가”를 한 흐름에서 검토할 수 있습니다.
+**OpsPilot-X는 운영팀이 변경 요청의 근거를 확인하고, 적용할 범위와 시간을 결정하는 AI 거버넌스 콘솔입니다.** 코파일럿은 변경 영향과 위험 등급, 권고 사유를 보여 줍니다. 승인 여부는 요청자와 다른 검토자가 결정합니다.
 
-[Windows 다운로드](https://github.com/KIMJINWOO0548/OpsPilot/releases/latest) · [시연 안내](docs/PORTFOLIO_DEMO.md) · [합성 승인 PDF](docs/portfolio/approved-report-sample.pdf) · [실행하기](#실행하기) · [근거 검증 계약](docs/architecture/EIE_CONTRACT.md)
+[28초 시연 MP4](docs/portfolio/opspilot-web-demo.mp4) · [데스크톱 미리보기](docs/portfolio/opspilot-web-preview.png) · [모바일 미리보기](docs/portfolio/opspilot-web-preview-mobile.png) · [실행하기](#실행하기) · [Windows 다운로드](https://github.com/KIMJINWOO0548/OpsPilot/releases/latest)
 
-![OpsPilot-X 승인함 합성 시연. 인용 원문, 규정 충돌 잠금, 승인 영수증과 PDF](docs/portfolio/opspilot-web-demo.gif)
+[![운영 코파일럿에서 세 시점의 점검 규정을 비교하고 별도의 임시 권한 요청을 승인한 뒤 자동 원복과 영수증을 확인하는 합성 시연](docs/portfolio/opspilot-web-demo.gif)](docs/PORTFOLIO_DEMO.md)
 
-*Stageshow로 구성한 16초 웹 승인함 시연입니다. 인용 원문을 열고, 충돌로 잠긴 요청에서 규정 변경 줄을 확인한 뒤 다른 요청을 독립 승인해 PDF 영수증을 내보냅니다.*
+*Stageshow로 구성한 v2 합성 시연입니다. 점검 지침이 바뀐 요청은 보류를 권고합니다. 별도의 읽기 권한 요청은 검토자가 조건부 승인하고 모의 실행합니다. 30초 후 권한이 회수되는 과정은 빠르게 재생합니다.*
 
-## 무엇을 할 수 있나요?
+## 운영 코파일럿 v2
 
-1. **근거 조사와 요청 등록.** 동일한 업무 적용 시점을 기준으로 두 관측 시점의 규정·인용을 비교합니다. 권한과 날짜가 맞는 자료에서만 로컬 모델이 조치와 인용을 제안합니다. 근거가 부족하거나 승인된 규정이 충돌하면 요청을 잠급니다.
-2. **독립 검토와 인계.** 다른 검토자가 요청 당시 원문과 현재 근거를 비교합니다. 담당자가 바뀌면 사유를 기록하고 요청의 승인 버전과 팀 권한을 다시 확인합니다.
-3. **승인 증빙과 복구.** 승인한 조치와 근거를 PDF로 남깁니다. 응답이 끊겨도 기존 영수증을 확인해 결과를 재사용합니다.
+| 검토할 질문 | 콘솔에서 확인할 내용 |
+| --- | --- |
+| 요청 이후 규정이 바뀌었나요? | [세 시점의 판정과 인용 원문](docs/design/POLICY_TRACE.md)을 대조해 뒤늦게 기록된 정정과 이후 발효된 지침을 구분합니다. |
+| 누가 영향을 받나요? | 설정, 읽기 권한, 등록된 데이터 변경의 전후 값과 영향 범위를 계산합니다. [고위험 요청](docs/portfolio/copilot-review.png)은 필수 항목 세 개를 확인할 때까지 승인이 잠깁니다. |
+| 언제 원복되나요? | [승인 조건](docs/portfolio/copilot-narrow.png)에 따라 적용 시간 만료나 임계치 초과 시 워커가 모의 변경을 원복합니다. [원복 사유와 관측 기록](docs/portfolio/copilot-rollback.png)을 JSON과 PDF로 대조할 수 있습니다. |
 
-### 운영 코파일럿 v2로 변경 검토하기
+**v2는 별도 SQLite 파일을 사용하는 로컬 합성 환경에서만 실행합니다.** 승인 후 같은 검토자가 **카나리 시작**을 눌러야 모의 대상에 적용됩니다. [합성 작업공간 준비](docs/DEPLOYMENT.md#로컬-코파일럿-합성-작업공간) · [실제 화면과 시연 순서](docs/PORTFOLIO_DEMO.md) · [Stageshow 재생 및 제작](web/demo/REHEARSAL.md)
 
-[로컬 합성 작업공간](docs/DEPLOYMENT.md)에서 설정·권한·등록된 데이터 변경의 영향도를 계산할 수 있습니다. 검토자는 변경 전후와 규정 원문을 대조하고, 조건부 승인의 오류율·충돌 기준과 유효 시간을 확인합니다. 승인을 마친 뒤 별도 실행을 요청하면 로컬 워커가 모의 대상에 적용합니다. 원복한 경우 적용한 조건과 관측 구간을 [실행 화면과 영수증](docs/design/COPILOT_DECISION_EVIDENCE.md)에서 확인할 수 있습니다.
+## 기본 콘솔 v1
 
-기본 실행은 v1입니다. v2에는 별도 SQLite 파일이 필요하며 운영 시스템에 연결하지 않습니다.
+기본 실행은 v1입니다. 권한과 시점에 맞는 자료를 조사하고 승인 요청을 작성합니다. 검토자는 원문과 규정 변경 줄을 확인하고, 근거가 충돌하면 승인할 수 없습니다. 승인 후에는 PDF와 영수증을 받습니다. 응답이 끊겨도 기존 영수증으로 결과를 복구합니다.
 
-[세 시점의 판정과 원문 비교](docs/design/POLICY_TRACE.md)에서 요청 당시의 지침, 나중에 수집한 정정, 현재 적용 규정을 따로 볼 수 있습니다. 승인 규정이 서로를 대체하면 권고를 보류합니다.
-
-![운영 코파일럿에서 권한 변경 전후와 독립 승인 조건을 검토하는 화면](docs/portfolio/copilot-review.png)
+[로그인](docs/portfolio/console-login.png) · [근거 조사](docs/portfolio/console-investigation.png) · [승인함 시연](docs/portfolio/opspilot-approval-demo.gif) · [합성 승인 PDF](docs/portfolio/approved-report-sample.pdf) · [근거 검증 계약](docs/architecture/EIE_CONTRACT.md)
 
 ## 실행하기
 

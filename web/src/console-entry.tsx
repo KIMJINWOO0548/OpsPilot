@@ -62,7 +62,7 @@ export function SignIn({username, password, setUsername, setPassword, busy, erro
         <ObservationDiagram/>
         <form onSubmit={onSubmit} aria-busy={!!busy}>
           <h1 id="sign-in-title">워크스페이스 로그인</h1>
-          <p className="muted">관리자가 발급한 계정으로 로그인하세요.</p>
+          <p className="muted">이 워크스페이스에 등록된 계정으로 로그인하세요.</p>
           <label htmlFor="username">사용자 이름</label>
           <input id="username" autoComplete="username" autoCapitalize="none" spellCheck={false}
             required value={username} onChange={event=>setUsername(event.target.value)}/>
@@ -108,11 +108,11 @@ export function InvestigationStart({busy, onCurrent, onHistorical}: ExamplesProp
           <circle cx="70" cy="38" r="10" fill="white"/>
         </g>
       </svg>
-      <h3>조사할 자산과 시점을 선택하세요</h3>
-      <p>근거를 분석하면 권장 조치와 인용한 규정을 확인할 수 있습니다.</p>
+      <h3>어떤 규정이 적용되는지 확인하세요</h3>
+      <p>자산 ID와 시점을 지정한 뒤 ‘근거 분석’을 누르세요.</p>
     </div>
     <div className="example-row">
-      <h3>합성 예시로 시작하기</h3>
+      <h3>합성 예시로 조사 조건 채우기</h3>
       <button type="button" disabled={busy} onClick={onCurrent}>
         <code>A-103</code>현재 근거<ReviewIcon name="arrow"/>
       </button>

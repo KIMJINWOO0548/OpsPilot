@@ -63,8 +63,8 @@ export function PolicyTimeline({trace, permission, approved, selectedPin, onSour
   const observation = policyChanges(requested, reobserved).length > 0;
   const effective = policyChanges(reobserved, current).length > 0;
   const attention = current.state !== 'SUPPORTED';
-  const summary = observation && effective ? '두 단계에서 변경' :
-    observation ? '재관측 결과 변경' : effective ? '적용 시점에 변경' :
+  const summary = observation && effective ? '두 차례 변경' :
+    observation ? '관측 시점에 따라 변경' : effective ? '유효 시점에 따라 변경' :
     attention ? label(current.state) : '변화 없음';
   const sourceProps = {onSource, selectedPin};
   return <details className="copilot-policy-trace" open={attention || observation || effective}>
@@ -74,11 +74,11 @@ export function PolicyTimeline({trace, permission, approved, selectedPin, onSour
       <span data-attention={attention}>{summary}</span>
       <ReviewIcon name="chevron"/>
     </summary>
-    {permission && <p className="copilot-note">이 규정은 점검 순서를 정합니다. 읽기 권한을 받는 역할은 영향도에서 확인하세요.</p>}
+    {permission && <p className="copilot-note">이 규정은 점검 순서를 정합니다. 읽기 권한이 바뀌는 역할은 ‘변경 영향도’에서 확인하세요.</p>}
     {approved && <p className="copilot-note">현재 열람 범위로 다시 계산한 결과입니다. 승인 기록은 유지됩니다.</p>}
     <ol aria-label="점검 우선순위의 판정 변화">
       <Point title="요청 당시" point={requested} {...sourceProps}/>
-      <Point title="요청 시점 재관측" point={reobserved} previous={requested} {...sourceProps}/>
+      <Point title="현재 근거로 본 요청 당시" point={reobserved} previous={requested} {...sourceProps}/>
       <Point title="현재 적용" point={current} previous={reobserved} {...sourceProps}/>
     </ol>
   </details>;
