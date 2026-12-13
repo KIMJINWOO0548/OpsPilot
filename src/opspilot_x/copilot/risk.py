@@ -5,8 +5,9 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from ..eie import CYCLIC_PRECEDENCE
 from ..schema import Analysis, Evidence
-from .impact import pin_id
+from .policy_trace import citation_pin, cycle_members
 from .types import POLICY_VERSION, DryRunResult, SourcePin
 
 _BLOCKERS = {
@@ -55,7 +56,9 @@ def assess_risk(
     reasons = {}
     if current_eie.state != "SUPPORTED":
         reasons[f"EIE_{current_eie.state}"] = {
-            "CONFLICT": "현재 유효한 규정의 지침이 서로 충돌합니다.",
+            "CONFLICT": "규정의 대체 관계가 순환해 우선순위를 정할 수 없습니다."
+            if current_eie.reason == CYCLIC_PRECEDENCE
+            else "현재 유효한 규정의 지침이 서로 충돌합니다.",
             "STALE": "기존 규정의 유효 기간이 만료됐습니다.",
             "INSUFFICIENT": "승인에 필요한 유효 규정이 부족합니다.",
         }[current_eie.state]
@@ -159,26 +162,19 @@ def _evidence(
     # Only EIE citations are eligible. Two copies of one instruction must not
     # crowd out the opposing instruction in the limited evidence panel.
     values = {item.evidence_id: item.value for item in current_evidence}
+    cyclic = cycle_members(analysis, current_evidence)
     pinned = []
     seen = set()
     for citation in sorted(
         analysis.citations, key=lambda item: (item.evidence_id, item.source_version, item.checksum)
     ):
-        key = pin_id(citation.evidence_id, citation.source_version, citation.checksum)
-        instruction = values.get(citation.evidence_id, key)
-        if instruction in seen:
+        if analysis.reason == CYCLIC_PRECEDENCE and citation.evidence_id not in cyclic:
+            continue
+        instruction = values.get(citation.evidence_id, citation.evidence_id)
+        if not cyclic and instruction in seen:
             continue
         seen.add(instruction)
-        pinned.append(
-            SourcePin(
-                pinId=key,
-                evidenceId=citation.evidence_id,
-                sourceId=citation.source_id,
-                sourceVersion=citation.source_version,
-                locator=citation.locator,
-                checksum=citation.checksum,
-            )
-        )
+        pinned.append(citation_pin(citation))
         if len(pinned) == 2:
             break
     for code, text in reasons.items():
@@ -188,7 +184,9 @@ def _evidence(
                 result.append(
                     RiskEvidence(
                         reasonCode=code,
-                        description="앞선 규정과 다른 지침을 제시합니다.",
+                        description="이 규정도 대체 관계의 순환에 포함됩니다."
+                        if cyclic
+                        else "앞선 규정과 다른 지침을 제시합니다.",
                         pin=pinned[1],
                     )
                 )

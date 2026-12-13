@@ -33,6 +33,24 @@ export type SourcePin = {
 
 export type Source = SourcePin & {text: string};
 
+export type PolicyPin = SourcePin & {
+  instruction: string;
+  recordedAt: string;
+  validFrom: string;
+  validTo: string | null;
+  cycleMember: boolean;
+};
+
+export type PolicyPoint = {
+  effectiveAt: string;
+  knownAsOf: string;
+  state: string;
+  action: string | null;
+  reasonCode: 'CONSISTENT' | 'CONTRADICTORY_ACTIONS' | 'PRECEDENCE_CYCLE' | 'STALE' | 'INSUFFICIENT';
+  pins: PolicyPin[];
+};
+export type PolicyTrace = {requested: PolicyPoint; reobserved: PolicyPoint; current: PolicyPoint};
+
 export type DryRun = {
   simulationId: string;
   simulationDigest: string;
@@ -155,6 +173,7 @@ export type CopilotDetail = CopilotRow & {
   allowedActions: string[];
   reasonCodes: string[];
   riskAssessment?: RiskAssessment | null;
+  policyTrace?: PolicyTrace | null;
   checklist?: {definitionId: string; items: {id: string; confirmed: boolean}[]};
   approval?: Approval | null;
   assigneeRef?: string | null;
@@ -302,6 +321,40 @@ type DetailRevision = Pick<CopilotDetail, 'id' | 'requestRevision' | 'reviewVers
 
 export function canRefreshDetail(current: DetailRevision, next: DetailRevision) {
   return current.id === next.id && next.requestRevision >= current.requestRevision && next.reviewVersion >= current.reviewVersion;
+}
+
+export function policyChanges(before: PolicyPoint, after: PolicyPoint) {
+  const changes: ('state' | 'action' | 'reason' | 'pins')[] = [];
+  if (before.state !== after.state) changes.push('state');
+  if (before.action !== after.action) changes.push('action');
+  if (before.reasonCode !== after.reasonCode) changes.push('reason');
+  const ids = new Set(before.pins.map(pin => pin.pinId));
+  if (after.pins.length !== ids.size || after.pins.some(pin => !ids.has(pin.pinId))) changes.push('pins');
+  return changes;
+}
+
+export function policySource(trace: PolicyTrace | null | undefined, source: SourcePin) {
+  if (!trace) return;
+  for (const point of [trace.current, trace.reobserved, trace.requested]) {
+    const pin = point.pins.find(item => item.pinId === source.pinId && item.checksum === source.checksum);
+    if (pin) return pin;
+  }
+}
+
+export function canDisplaySource(view: Pick<CopilotDetail, 'dryRun' | 'riskAssessment' | 'policyTrace'>, source: SourcePin) {
+  const matches = (pin: SourcePin | null) => pin?.pinId === source.pinId && pin.checksum === source.checksum;
+  return Boolean(view.dryRun?.scenarioFindings.some(item => item.pins.some(matches)) ||
+    view.riskAssessment?.keyEvidence.some(item => matches(item.pin)) || policySource(view.policyTrace, source));
+}
+
+export function comparisonCutoff(input: string, requested: string) {
+  const chosen = Date.parse(input + '+09:00');
+  const firstSecond = Math.floor(Date.parse(requested) / 1000) * 1000;
+  if (!Number.isFinite(chosen) || chosen < firstSecond) {
+    throw new Error('요청의 관측 시점(KST)과 같거나 이후인 시각을 선택하세요.');
+  }
+  // The second picker cannot represent the server's fractional request time.
+  return chosen === firstSecond ? requested : new Date(chosen).toISOString();
 }
 
 export function reviewBinding(detail: Pick<CopilotDetail, 'requestRevision' | 'reviewVersion' | 'dryRun'>): ReviewBinding | null {

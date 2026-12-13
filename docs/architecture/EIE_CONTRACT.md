@@ -13,7 +13,9 @@
 2. `tenant`, `team`, `role` 조건을 **retriever query 전** 적용; 접근 불가 레코드를 랭킹하거나 LLM 입력으로 전달하면 실패.
 3. API는 SQLite evidence/ACL의 bound SQL로 scope·관측 시점을 선필터한 후보를 EIE에 전달한다. 코어는 전달된 seed를 재검증하고 단위 smoke의 기본값은 합성 fixture다. 현재 저장소는 SQLite를 사용하며 정책 판정은 EIE가 결정한다.
 4. authorized + known(recorded_at <= known_as_of) + valid(effective_at 포함) 원칙.
-5. 이미 알고 있는 유효 후보만 대상으로 같은 asset/claim의 supersedes 관계를 해소한다. 검색 응답의 관계 ID도 접근 가능하고 관측된 동일 asset/claim에 한정한다. ACL 불가·미래 자료의 존재 여부를 결과에 누설하지 않는다.
+5. 대체 관계의 양쪽 모두 현재 권한과 관측·유효 시점 검사를 통과하고 조직, 팀, 자산, 주장과 자료 유형이 같아야 한다. 사고 메모·관측 자료가 승인 SOP를 무효화할 수 없다. 이력의 관계 ID 역시 관측 가능한 동일 범위·유형으로 한정한다.
+   - 승인 SOP 사이에 자기 참조나 순환이 하나라도 있으면 해당 주장의 판정은 `CONFLICT`다. 독립된 SOP가 남거나 문구가 같아도 권고를 내지 않는다. 판정에는 그 시점의 승인 SOP를 모두 보존하고, 이력과 시점 비교에서는 실제 순환에 속한 자료를 구별한다.
+   - 순환이 없으면 대체된 문서를 제외한다. 모델 입력에는 EIE가 선택한 현행 승인 SOP만 사용할 수 있다. [합성 대조 절차](../design/POLICY_TRACE.md)
 6. 같은 scope/시간에서 승인 SOP가 여러 다른 행동을 주장하고 우열 관계가 없으면 `CONFLICT`.
 7. 유효 SOP 없이 과거 레코드만 존재하면 `STALE`; 조회 근거 자체가 없으면 `INSUFFICIENT`.
 8. `SUPPORTED`는 **해당 테스트 범위에서 규칙상 초안 작성 가능**임을 의미할 뿐 물리적 안전성/실무적 정확성을 보증하지 않는다.
