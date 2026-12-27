@@ -71,6 +71,12 @@ export type DryRun = {
 };
 
 export type CopilotRow = {id: string; state: string; createdAt: string; spec: ChangeSpec};
+export type QueueSearch = {
+  q: string;
+  state?: 'REVIEW_PENDING' | 'DEFERRED' | 'APPROVED' | 'REJECTED' | 'CANCELED';
+  assignedToMe: boolean;
+};
+type QueuePage = {items: CopilotRow[]; nextCursor: string | null};
 export type RiskAssessment = {
   riskLevel: 'Low' | 'Medium' | 'High';
   recommendation: 'APPROVE' | 'APPROVE_WITH_CONDITIONS' | 'HOLD';
@@ -97,13 +103,34 @@ export type ReviewBinding = {
   simulationDigest: string;
 };
 
+type ReviewVersion = Pick<ReviewBinding, 'requestRevision' | 'reviewVersion'>;
+
+export type ImpactTraceNode = {
+  ref: string;
+  parentRef: string | null;
+  depth: number;
+  unit: string;
+  critical: boolean;
+};
+
+export type ReviewEvent = {
+  reviewVersion: number;
+  occurredAt: string;
+  kind: 'HANDOVER' | 'CANCEL' | 'REOPEN' | 'REJECT' | 'DEFER' | 'APPROVE' | 'APPROVE_WITH_CONDITIONS';
+  actorRef?: string;
+  assigneeRef?: string;
+  approvalRevoked?: boolean;
+  reason?: string;
+  approval?: Pick<Approval, 'action' | 'conditions' | 'createdAt' | 'expiresAt'> & {revokedAt: string | null};
+};
+
 export type ReviewCommand =
-  | {path: 'checklist'; payload: {checklistDefinitionId: string; itemId: string}}
+  | {path: 'checklist'; payload: {checklistDefinitionId: string; itemId: string; conditions?: ReviewConditions}}
   | {path: 'decision'; payload: {action: 'APPROVE'}}
   | {path: 'decision'; payload: {action: 'APPROVE_WITH_CONDITIONS'; conditions: ReviewConditions}}
   | {path: 'decision'; payload: {action: 'REJECT' | 'DEFER'; reason: string}}
   | {path: 'handover'; payload: {assigneeRef: string; reason: string}}
-  | {path: 'cancel' | 'reopen'; payload: {reason: string}};
+  | {path: 'cancel' | 'reopen' | 'restart-review'; payload: {reason: string}};
 
 export type Approval = {
   id: string;
@@ -119,6 +146,15 @@ export type Approval = {
 
 export type PinnedApproval = Pick<Approval, 'id' | 'approvalDigest' | 'reviewVersion'>;
 export type ReceiptSummary = {id: string; kind: 'APPLY' | 'ROLLBACK'; reportStatus: 'PENDING' | 'READY' | 'FAILED'};
+export type ConflictEvidence = {
+  version: 1;
+  occurredAt: string;
+  recordedAt: string;
+  windowEnd: string;
+  ordinal: number;
+  reasonCode: 'CONTRADICTORY_ACTIONS' | 'PRECEDENCE_CYCLE';
+  pins: SourcePin[];
+};
 export type CanaryObservation = {
   evaluatedAt: string;
   activeUntil: string;
@@ -129,7 +165,8 @@ export type CanaryObservation = {
   omittedWindows: number;
   errorObserved: boolean;
   conflictObserved: boolean;
-  observations?: 'OBSERVATION_BUDGET_EXCEEDED';
+  observations?: 'OBSERVATION_BUDGET_EXCEEDED' | 'OBSERVATION_INVALID';
+  conflictEvidence?: ConflictEvidence;
   windows: {
     start: string; end: string; samples: number; errors: number; conflicts: number; supported: number;
     errorExceeded: boolean; conflictExceeded: boolean;
@@ -143,6 +180,7 @@ export type Execution = {
   revision: number;
   createdAt: string;
   activatedAt: string | null;
+  rolledBackAt: string | null;
   reason: string | null;
   conditions: ReviewConditions | null;
   observation?: CanaryObservation | null;
@@ -173,8 +211,14 @@ export type CopilotDetail = CopilotRow & {
   allowedActions: string[];
   reasonCodes: string[];
   riskAssessment?: RiskAssessment | null;
+  impactTrace?: ImpactTraceNode[] | null;
+  reviewHistory?: {items: ReviewEvent[]; truncated: boolean};
   policyTrace?: PolicyTrace | null;
-  checklist?: {definitionId: string; items: {id: string; confirmed: boolean}[]};
+  checklist?: {
+    definitionId: string;
+    items: {id: string; confirmed: boolean}[];
+    confirmedConditions?: ReviewConditions | null;
+  };
   approval?: Approval | null;
   assigneeRef?: string | null;
   executionId?: string | null;
@@ -213,24 +257,29 @@ function apiError(status: number, data: unknown) {
   const detail = data && typeof data === 'object' && 'detail' in data ? data.detail : null;
   const code = detail && typeof detail === 'object' && 'code' in detail && typeof detail.code === 'string' ? detail.code : null;
   const message = code === 'TARGET_CANARY_LOCKED' ? '같은 대상의 이전 실행이 아직 종료되지 않았습니다. 원복 결과를 확인하세요.' :
+    code === 'APPROVAL_STALE' ? '승인 기한이나 검토 기준이 달라졌습니다. 승인 기록과 현재 대상을 대조하세요.' :
+    code === 'ASSIGNED_REVIEW_REQUIRED' ? '담당 정보가 변경되었습니다. 현재 담당자를 확인하세요.' :
+    code === 'ROLLBACK_CONFIRMATION_REQUIRED' ? '마지막으로 확인한 원복 조건과 다릅니다. 값을 검토하고 원복 항목을 다시 확인하세요.' :
+    code === 'CHECKLIST_REQUIRED' ? '현재 검토에서 아직 확인하지 않은 항목이 있습니다.' :
+    code === 'EXECUTION_REVIEW_REQUIRED' ? '3단계 작업공간에서 기존 실행 상태를 확인하세요.' :
     code === 'REPORT_NOT_READY' ? 'PDF를 준비하고 있습니다.' :
     code === 'RECEIPT_UNVERIFIED' ? '영수증의 저장 기록을 검증할 수 없습니다.' :
       errors[status] ?? '서버 응답을 확인할 수 없습니다. 다시 조회하세요.';
   return new CopilotApiError(status, message, code);
 }
 
-async function read<T>(path: string, signal: AbortSignal, csrfToken: string, write?: {key: string; body: unknown}) {
+async function read<T>(path: string, signal: AbortSignal, csrfToken: string, post?: {key?: string; body: unknown}) {
   const response = await fetch(`${root}${path}`, {
     signal,
     credentials: 'same-origin',
     cache: 'no-store',
-    method: write ? 'POST' : 'GET',
-    headers: write ? {
+    method: post ? 'POST' : 'GET',
+    headers: post ? {
       'Content-Type': 'application/json',
       'X-CSRF-Token': csrfToken,
-      'Idempotency-Key': write.key,
+      ...(post.key ? {'Idempotency-Key': post.key} : {}),
     } : undefined,
-    body: write ? JSON.stringify(write.body) : undefined,
+    body: post ? JSON.stringify(post.body) : undefined,
   });
   const data = await response.json().catch(() => null);
   if (response.ok && data !== null) return data as T;
@@ -252,9 +301,16 @@ export function copilotClient(csrfToken: string) {
   );
   return {
     catalog: (signal: AbortSignal) => get<{items: Operation[]}>('/catalog', signal),
-    list: (signal: AbortSignal, cursor?: string) => get<{items: CopilotRow[]; nextCursor: string | null}>(
-      cursor ? `${collection}?${new URLSearchParams({cursor})}` : collection, signal,
-    ),
+    list: (signal: AbortSignal, cursor?: string, search?: QueueSearch) => {
+      if (search?.q) {
+        return read<QueuePage>(`${collection}/search`, signal, csrfToken, {body: {...search, cursor}});
+      }
+      const params = new URLSearchParams();
+      if (cursor) params.set('cursor', cursor);
+      if (search?.state) params.set('state', search.state);
+      if (search?.assignedToMe) params.set('assignedToMe', 'true');
+      return get<QueuePage>(params.size ? `${collection}?${params}` : collection, signal);
+    },
     detail: (id: string, signal: AbortSignal) => get<CopilotDetail>(route(id), signal),
     create: (body: ChangeInput, key: string, signal: AbortSignal) => post<CopilotDetail>(collection, body, key, signal),
     dryRun: (id: string, requestRevision: number, key: string, signal: AbortSignal) => (
@@ -266,7 +322,7 @@ export function copilotClient(csrfToken: string) {
     comparison: (id: string, knownAsOf: string, signal: AbortSignal) => (
       get<Comparison>(`${route(id)}/comparison?${new URLSearchParams({knownAsOf})}`, signal)
     ),
-    review: (id: string, binding: ReviewBinding, command: ReviewCommand, key: string, signal: AbortSignal) => (
+    review: (id: string, binding: ReviewBinding | ReviewVersion, command: ReviewCommand, key: string, signal: AbortSignal) => (
       post<CopilotDetail>(`${route(id)}/${command.path}`, {...binding, ...command.payload}, key, signal)
     ),
     startExecution: (id: string, approval: PinnedApproval, key: string, signal: AbortSignal) => (
@@ -275,6 +331,15 @@ export function copilotClient(csrfToken: string) {
       }, key, signal)
     ),
     execution: (id: string, signal: AbortSignal) => get<Execution>(executionRoute(id), signal),
+    async conflictSource(id: string, receiptId: string, pin: SourcePin, signal: AbortSignal) {
+      const path = `${receiptRoute(id, receiptId)}/sources/${encodeURIComponent(pin.pinId)}`;
+      const source = await get<Source>(path, signal);
+      if (source.pinId !== pin.pinId || source.evidenceId !== pin.evidenceId || source.sourceId !== pin.sourceId ||
+          source.sourceVersion !== pin.sourceVersion || source.locator !== pin.locator || source.checksum !== pin.checksum) {
+        throw apiError(409, {detail: {code: 'RECEIPT_UNVERIFIED'}});
+      }
+      return source;
+    },
     async receipt(id: string, receiptId: string, signal: AbortSignal) {
       const response = await fetch(`${root}${receiptRoute(id, receiptId)}`, {signal, credentials: 'same-origin', cache: 'no-store'});
       if (!response.ok) throw apiError(response.status, await response.json().catch(() => null));
@@ -357,14 +422,21 @@ export function comparisonCutoff(input: string, requested: string) {
   return chosen === firstSecond ? requested : new Date(chosen).toISOString();
 }
 
-export function reviewBinding(detail: Pick<CopilotDetail, 'requestRevision' | 'reviewVersion' | 'dryRun'>): ReviewBinding | null {
+type ReviewInput = Pick<CopilotDetail, 'requestRevision' | 'reviewVersion' | 'dryRun' | 'allowedActions'>;
+
+export function reviewBinding(detail: ReviewInput, path?: ReviewCommand['path']): ReviewBinding | ReviewVersion | null {
+  if (path === 'restart-review') {
+    if (detail.dryRun || !detail.allowedActions.includes('RESTART_REVIEW')) return null;
+    return {requestRevision: detail.requestRevision, reviewVersion: detail.reviewVersion};
+  }
   if (!detail.dryRun) return null;
   const {simulationId, simulationDigest} = detail.dryRun;
   return {requestRevision: detail.requestRevision, reviewVersion: detail.reviewVersion, simulationId, simulationDigest};
 }
 
-export function reviewActionAvailable(detail: Pick<CopilotDetail, 'allowedActions' | 'requestRevision' | 'reviewVersion' | 'dryRun'>, action: string) {
-  return !!reviewBinding(detail) && detail.allowedActions.includes(action);
+export function reviewActionAvailable(detail: ReviewInput, action: string) {
+  const path = action === 'RESTART_REVIEW' ? 'restart-review' : undefined;
+  return detail.allowedActions.includes(action) && !!reviewBinding(detail, path);
 }
 
 export function executionNeedsRefresh(execution: Pick<Execution, 'state' | 'receipts'>) {

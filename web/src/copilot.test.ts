@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 // @ts-expect-error Node's built-in runner does not require browser type declarations.
 import test from 'node:test';
-import {countText, createRequestScope, canRefreshDetail, executionNeedsRefresh, retryableWrite, reviewActionAvailable, reviewBinding, type DryRun} from './copilot-api.ts';
+import {copilotClient, countText, createRequestScope, canRefreshDetail, executionNeedsRefresh, retryableWrite, reviewActionAvailable, reviewBinding, type DryRun} from './copilot-api.ts';
 import {canDisplaySource, comparisonCutoff, policyChanges, type PolicyPoint} from './copilot-api.ts';
 
 test('ignores detail and citation results after selection or session changes', () => {
@@ -56,18 +56,70 @@ test('a recorded high-risk check uses the server review binding and cannot enabl
   assert.equal(reviewActionAvailable({...detail, dryRun: null}, 'CHECKLIST'), false);
 });
 
+test('only an explicitly offered restart can proceed without access to the previous simulation', () => {
+  const paused = {
+    requestRevision: 1, reviewVersion: 4, dryRun: null,
+    allowedActions: ['RESTART_REVIEW', 'REOPEN', 'CHECKLIST'],
+  };
+  assert.equal(reviewActionAvailable(paused, 'REOPEN'), false);
+  assert.equal(reviewActionAvailable(paused, 'CHECKLIST'), false);
+  assert.equal(reviewActionAvailable(paused, 'RESTART_REVIEW'), true);
+  assert.deepEqual(reviewBinding(paused, 'restart-review'), {requestRevision: 1, reviewVersion: 4});
+  assert.equal(reviewBinding({...paused, allowedActions: []}, 'restart-review'), null);
+  assert.equal(reviewBinding({...paused, dryRun: {} as DryRun}, 'restart-review'), null);
+});
+
+test('queue searches carry text and filters in a read-only POST while preserving the original list URL', async () => {
+  const original = globalThis.fetch;
+  const requests: {url: string; init?: RequestInit}[] = [];
+  globalThis.fetch = async (input, init) => {
+    requests.push({url: String(input), init});
+    return Response.json({items: [], nextCursor: null});
+  };
+  try {
+    const client = copilotClient('test-csrf');
+    const signal = new AbortController().signal;
+    await client.list(signal);
+    await client.list(signal, 'q2.cursor', {q: '인계 사유', state: 'DEFERRED', assignedToMe: true});
+    assert.equal(requests[0].url, '/api/v2/change-requests');
+    assert.equal(requests[0].init?.method, 'GET');
+    assert.equal(requests[1].url, '/api/v2/change-requests/search');
+    assert.equal(requests[1].init?.method, 'POST');
+    const headers = new Headers(requests[1].init?.headers);
+    assert.equal(headers.get('X-CSRF-Token'), 'test-csrf');
+    assert.equal(headers.has('Idempotency-Key'), false);
+    assert.deepEqual(JSON.parse(String(requests[1].init?.body)), {
+      cursor: 'q2.cursor', q: '인계 사유', state: 'DEFERRED', assignedToMe: true,
+    });
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 test('execution status still refreshes until the final receipt PDF is ready', () => {
   assert.equal(executionNeedsRefresh({state: 'CANARY_ACTIVE', receipts: []}), true);
   assert.equal(executionNeedsRefresh({state: 'ROLLED_BACK', receipts: [{id: 'receipt', kind: 'ROLLBACK', reportStatus: 'PENDING'}]}), true);
   assert.equal(executionNeedsRefresh({state: 'ROLLED_BACK', receipts: [{id: 'receipt', kind: 'ROLLBACK', reportStatus: 'READY'}]}), false);
 });
 
-import {conditionErrors, rollbackSummary, approvalTime} from './copilot-conditions.ts';
+import {conditionErrors, rollbackSummary, approvalTime, sameConditions, appliedDuration} from './copilot-conditions.ts';
 
 const policy = {
   activeTtlSeconds: 600, observationWindowSeconds: 60, observationTimeoutSeconds: 180,
   minimumSamples: 20, errorThresholdBps: 500, conflictThreshold: 0,
 };
+
+test('rollback confirmation follows every reviewed field including disabled thresholds', () => {
+  assert.equal(sameConditions(policy, null), false);
+  assert.equal(sameConditions(policy, {...policy}), true);
+  for (const [name, value] of Object.entries(policy)) {
+    assert.equal(sameConditions({...policy, [name]: value + 1}, policy), false, name);
+  }
+  const disabled = {...policy, errorThresholdBps: null, conflictThreshold: null};
+  assert.equal(sameConditions(disabled, {...disabled, conflictThreshold: 0}), false);
+  assert.equal(sameConditions(disabled, {...disabled, errorThresholdBps: 0}), false);
+  assert.equal(sameConditions(disabled, {...disabled}), true);
+});
 
 test('a closed window must fit both the TTL and the observation deadline, including equality', () => {
   assert.match(conditionErrors({...policy, activeTtlSeconds: 30}).observationWindowSeconds, /30초/);
@@ -101,6 +153,16 @@ test('rollback preview distinguishes strict thresholds from disabled metrics', (
 
 test('approval expiry uses Korean local time and retains seconds for short TTLs', () => {
   assert.match(approvalTime('2026-12-07T15:00:30Z'), /00:00:30/);
+});
+
+test('elapsed exposure needs a pair of confirmed effects, independent of TTL and local time', () => {
+  const start = '2026-12-07T23:59:45+09:00';
+  assert.equal(appliedDuration(start, null), null);
+  assert.equal(appliedDuration(null, start), null);
+  assert.equal(appliedDuration(start, '2026-12-07T14:59:44Z'), null);
+  assert.equal(appliedDuration(start, '2026-12-07T15:00:30Z'), '45초');
+  assert.equal(appliedDuration(start, '2026-12-07T15:00:46.112Z'), '약 1분 1초');
+  assert.equal(appliedDuration(start, '2026-12-07T14:59:45.314Z'), '1초 미만');
 });
 
 test('preview shows the first error count over the limit at the minimum sample size', () => {
@@ -153,6 +215,26 @@ test('keeps an intermediate source only while a refreshed view still exposes the
   assert.equal(canDisplaySource(detail, pin), true);
   assert.equal(canDisplaySource(detail, {...pin, checksum: 'different'}), false);
   assert.equal(canDisplaySource({...detail, policyTrace: null}, pin), false);
+});
+
+test('rollback citations use the receipt path and reject a mismatched source even if the ID matches', async () => {
+  const original = globalThis.fetch;
+  const pin = atRequest.pins[0];
+  const client = copilotClient('test-csrf');
+  const signal = new AbortController().signal;
+  let result = {...pin, text: '관측 당시의 규정'};
+  globalThis.fetch = async (input, init) => {
+    assert.equal(String(input), `/api/v2/executions/exec/receipts/rollback/sources/${encodeURIComponent(pin.pinId)}`);
+    assert.equal(init?.cache, 'no-store');
+    return Response.json(result);
+  };
+  try {
+    assert.deepEqual(await client.conflictSource('exec', 'rollback', pin, signal), result);
+    result = {...result, locator: 'p9'};
+    await assert.rejects(client.conflictSource('exec', 'rollback', pin, signal), {status: 409});
+  } finally {
+    globalThis.fetch = original;
+  }
 });
 
 test('an observation within the request second preserves the server cutoff including fractional seconds', () => {

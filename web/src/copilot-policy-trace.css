@@ -2,7 +2,7 @@
   border-top: 1px solid var(--border-default);
   margin-top: 16px;
   padding-top: 8px;
-  font-size: 13px;
+  font-size: var(--copilot-label);
 }
 
 .copilot-policy-trace summary {
@@ -10,7 +10,7 @@
   grid-template-columns: auto minmax(0, 1fr) auto auto;
   gap: 8px;
   align-items: center;
-  min-height: 36px;
+  min-height: var(--copilot-hit);
   cursor: pointer;
   list-style: none;
 }
@@ -49,8 +49,8 @@
 .copilot-policy-trace li[data-verdict="CONFLICT"]::after { background: var(--status-fail); border-color: var(--status-fail); }
 .policy-point-title, .policy-point-clocks, .policy-pins { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
 .policy-point-title { justify-content: space-between; }
-.policy-point-title strong { font-size: 14px; font-weight: 650; }
-.policy-point-clocks { font-size: 12px; color: var(--text-secondary); margin-top: 3px; }
+.policy-point-title strong { font-size: var(--copilot-body); font-weight: 650; }
+.policy-point-clocks { font-size: var(--copilot-label); color: var(--text-secondary); margin-top: 3px; }
 .policy-point-clocks time { display: inline-block; }
 .policy-delta, .policy-cause { margin: 5px 0 0; }
 .policy-delta { color: var(--text-secondary); }
@@ -59,8 +59,8 @@
 .policy-pins { gap: 6px; margin-top: 8px; }
 .policy-pins .copilot-quiet {
   border-color: var(--border-default);
-  font-size: 12px;
-  min-height: 30px;
+  font-size: var(--copilot-label);
+  min-height: var(--copilot-hit);
   padding: 5px 8px;
   text-align: left;
   max-width: 100%;
@@ -70,14 +70,14 @@
 .policy-pins .copilot-quiet svg { flex-shrink: 0; }
 .policy-pins .copilot-quiet[aria-current] { color: var(--btn-primary-text); background: var(--btn-primary-bg); }
 .policy-pins .copilot-quiet[aria-current]:hover:not(:disabled) { color: var(--btn-primary-text); background: #27272a; }
-.policy-source-details { margin: 14px 0; font-size: 13px; display: grid; gap: 6px; }
+.policy-source-details { margin: 14px 0; font-size: var(--copilot-label); display: grid; gap: 6px; }
 .policy-source-details > div { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; }
 .policy-source-details dt { color: var(--text-secondary); }
 .policy-source-details dd { margin: 0; }
-.policy-source-details time { font-size: 12px; }
+.policy-source-details time { font-size: var(--copilot-label); }
 
 @media (max-width: 480px) {
-  .copilot-policy-trace summary { grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 2px; min-height: 44px; }
+  .copilot-policy-trace summary { grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 2px; min-height: var(--copilot-hit); }
   .copilot-policy-trace summary span { grid-area: 2 / 2; }
   .copilot-policy-trace summary svg:last-child { grid-area: 1 / 3 / 3; }
 }

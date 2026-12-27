@@ -2,13 +2,14 @@ import {useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent} f
 import {actionLabel, formatTime, kstInput, label, reasonLabel, toIso} from './helpers';
 import {ReviewIcon} from './review-icons';
 import {CopilotReview} from './copilot-review';
+import {ImpactTrace, ReviewHistory} from './copilot-review-trace';
 import {CopilotExecution} from './copilot-execution';
 import {PolicyTimeline, PolicySourceDetails} from './copilot-policy-trace';
 import {approvalTime} from './copilot-conditions';
 import {
   canDisplaySource, canRefreshDetail, comparisonCutoff, copilotClient, CopilotApiError, countText, createRequestScope, retryableWrite, reviewBinding,
   type Capabilities, type ChangeInput, type Comparison, type CopilotDetail, type CopilotRow,
-  type DryRun, type Operation, type ReviewCommand, type Source, type SourcePin, type WriteAttempt,
+  type DryRun, type Operation, type QueueSearch, type ReviewCommand, type Source, type SourcePin, type WriteAttempt,
 } from './copilot-api';
 import './copilot-workspace.css';
 
@@ -23,21 +24,23 @@ type Props = {
 
 const kindNames = {CONFIG: '설정', SQL: '데이터', PERMISSION: '권한'};
 const operationIcon = {CONFIG: 'settings', SQL: 'database', PERMISSION: 'key'} as const;
-const queueFilters = {all: '전체', pending: '검토 대기', approved: '승인 완료'};
+const queueFilters = {all: '전체', REVIEW_PENDING: '검토 대기', DEFERRED: '보류', APPROVED: '승인 완료'};
 const stateNames: Record<string, string> = {
   REVIEW_PENDING: '검토 대기', READY: '계산 완료', COMPLETE: '계산 완료',
-  PARTIAL: '부분 확인', UNKNOWN: '미확인', HOLD: '검토 보류', REVIEW_REFRESH_REQUIRED: '현재 범위로 재계산 필요',
-  CANCELED: '요청 취소', DEFERRED: '검토 보류',
+  PARTIAL: '부분 확인', UNKNOWN: '미확인', HOLD: '검토 보류', REVIEW_REFRESH_REQUIRED: '이전 계산 열람 제한',
+  CANCELED: '요청 취소', DEFERRED: '담당자 보류', REJECTED: '반려',
   CONFIG: '설정', SQL: '데이터', PERMISSION: '권한',
 };
 const reviewReasons: Record<string, string> = {
   EIE_REVIEW_REQUIRED: '선택한 시점의 유효 규정을 확인하세요.',
   IMPACT_BUDGET_EXCEEDED: '계산 범위를 초과해 일부 영향이 미확인입니다.',
-  REVIEW_REFRESH_REQUIRED: '현재 열람 범위에서 영향도를 다시 계산하세요.',
+  REVIEW_REFRESH_REQUIRED: '현재 권한으로 이전 계산 결과를 볼 수 없습니다.',
   SIMULATION_EXPIRED: '저장된 영향도 결과가 만료되었습니다. 현재 시점에서 새 요청을 검토하세요.',
   SIMULATED_CONFLICT: '변경을 가정한 상태에서 규정 충돌 가능성을 확인했습니다.',
   UNKNOWN_TARGET_VALUE: '대상 값을 확인할 수 없어 효과를 계산하지 못했습니다.',
   TARGET_CANARY_LOCKED: '같은 대상의 진행 중인 변경이 있어 새 실행이 잠겼습니다.',
+  NO_CHANGE: '기존 값과 요청 값이 같습니다. 변경할 내용이 없어 적용할 수 없습니다.',
+  EXECUTION_REVIEW_REQUIRED: '실행 기록이 있습니다. 3단계 작업공간에서 적용 및 원복 상태를 확인하세요.',
 };
 const stateLabel = (state: string) => stateNames[state] ?? label(state);
 const openRequest = /^#copilot\/([^/]+)$/;
@@ -127,7 +130,7 @@ function displayValue(value: unknown) {
   return String(value);
 }
 
-function Impact({result, onSource}: {result: DryRun; onSource: (event: MouseEvent<HTMLButtonElement>, pin: SourcePin) => void}) {
+function Impact({result, trace, onSource}: {result: DryRun; trace: CopilotDetail['impactTrace']; onSource: (event: MouseEvent<HTMLButtonElement>, pin: SourcePin) => void}) {
   const history = result.history;
   return <>
     <section className="copilot-card" aria-labelledby="copilot-impact-title">
@@ -148,6 +151,7 @@ function Impact({result, onSource}: {result: DryRun; onSource: (event: MouseEven
         {history && <div><dt>최근 {history.periodDays}일</dt><dd>{history.status === 'NO_HISTORY' ? '확인 가능한 이력 없음' :
           <><span>성공 {history.successful}</span><span>실패 {history.failed}</span><span>복구 {history.recovered}</span></>}</dd></div>}
       </dl>
+      <ImpactTrace nodes={trace}/>
     </section>
     <section className="copilot-card" aria-labelledby="copilot-scenarios-title">
       <header className="copilot-card-heading"><h2 id="copilot-scenarios-title"><ReviewIcon name="shield" size={18}/>규정 시뮬레이션</h2><span className="copilot-note">점검 우선순위</span></header>
@@ -200,6 +204,12 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
   const [editing, setEditing] = useState(false);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<keyof typeof queueFilters>('all');
+  const [mine, setMine] = useState(false);
+  const [composing, setComposing] = useState(false);
+  const [queueRevision, setQueueRevision] = useState(0);
+  const criteria = useMemo<QueueSearch>(() => ({
+    q: query.trim(), state: filter === 'all' ? undefined : filter, assignedToMe: mine,
+  }), [query, filter, mine]);
   const searchBox = useRef<HTMLInputElement>(null);
   const [listing, setListing] = useState(true);
   const focusRequest = useRef(false);
@@ -217,6 +227,12 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
   const local = useMemo(createRequestScope, []);
   const client = useMemo(() => copilotClient(account.csrf_token), [account.csrf_token]);
   const operation = catalog.find(item => operationKey(item) === operationId) ?? catalog[0];
+
+  useEffect(() => {
+    if (!status || writing) return;
+    const timeout = window.setTimeout(() => setStatus(''), 4500);
+    return () => window.clearTimeout(timeout);
+  }, [status, writing]);
 
   function failure(cause: unknown, scope = false) {
     if (cause instanceof CopilotApiError) {
@@ -244,7 +260,7 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
     const request = global.begin('list');
     setListing(true);
     try {
-      const page = await client.list(request.signal, after);
+      const page = await client.list(request.signal, after, criteria);
       if (!request.current()) return;
       setRows(old => after ? [...new Map([...old, ...page.items].map(row => [row.id, row])).values()] : page.items);
       setCursor(page.nextCursor);
@@ -252,7 +268,13 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
           window.matchMedia('(min-width: 1081px)').matches) {
         void open(page.items[0].id);
       }
-    } catch (cause) { if (request.current()) failure(cause, true); }
+    } catch (cause) {
+      if (!request.current()) return;
+      if (after && cause instanceof CopilotApiError && cause.code === 'INVALID_CURSOR') {
+        setStatus('목록이 변경되어 첫 페이지부터 다시 불러옵니다.');
+        setQueueRevision(value => value + 1);
+      } else failure(cause, true);
+    }
     finally { if (request.current()) setListing(false); }
   }
 
@@ -327,7 +349,6 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
     void client.catalog(request.signal).then(result => {
       if (request.current()) setCatalog(result.items);
     }).catch(cause => { if (request.current()) failure(cause); });
-    void loadList();
     const selectFromUrl = () => {
       const id = requestFromUrl();
       if (id && id !== selected.current) void open(id);
@@ -341,6 +362,19 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
       local.reset();
     };
   }, [client, global, local]);
+
+  useEffect(() => {
+    setRows([]);
+    setCursor(null);
+    setListing(true);
+    // Wait for the input method to commit the full Korean syllable before searching.
+    if (composing) return;
+    const timer = window.setTimeout(() => void loadList(), criteria.q ? 220 : 0);
+    return () => {
+      window.clearTimeout(timer);
+      global.cancel('list');
+    };
+  }, [criteria, composing, queueRevision, client, global]);
 
   useEffect(() => {
     function search(event: KeyboardEvent) {
@@ -401,18 +435,19 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
       setEditing(false);
       setFilter('all');
       setQuery('');
+      setMine(false);
+      setQueueRevision(value => value + 1);
       setStatus('검토 요청을 등록했습니다.');
       if (selectionAtSubmit === selected.current) {
         focusRequest.current = true;
-        await Promise.all([open(next.id), loadList()]);
+        await open(next.id);
       }
-      else await loadList();
     } catch (cause) { if (request.current()) failure(cause); }
     finally { if (request.current()) setWriting(false); }
   }
 
   async function calculate() {
-    if (!detail || writing) return;
+    if (!detail || writing || !detail.allowedActions.includes('RUN_DRY_RUN')) return;
     const {id, requestRevision} = detail;
     const attempt = retryableWrite(dryAttempt.current, {id, requestRevision});
     dryAttempt.current = attempt;
@@ -432,11 +467,13 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
       if (request.current()) setStatus('영향도 계산이 끝났습니다.');
     } catch (cause) {
       if (!request.current()) return;
-      if (cause instanceof CopilotApiError && cause.status === 409) {
+      const reassigned = cause instanceof CopilotApiError && cause.code === 'ASSIGNED_REVIEW_REQUIRED';
+      if (reassigned || (cause instanceof CopilotApiError && cause.status === 409)) {
         dryAttempt.current = null;
+        setStatus('');
         await open(id, true);
       }
-      if (request.current()) failure(cause, true);
+      if (request.current()) failure(cause, !reassigned);
     } finally { if (request.current()) setWriting(false); }
   }
 
@@ -459,7 +496,7 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
 
   async function review(command: ReviewCommand) {
     if (!detail || writing || loading) return;
-    const binding = reviewBinding(detail);
+    const binding = reviewBinding(detail, command.path);
     if (!binding) return;
     const {id} = detail;
     const request = local.begin('review');
@@ -477,8 +514,10 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
       setSource(null);
       setComparison(null);
       setDetail(old => old && canRefreshDetail(old, next) ? next : old);
-      setStatus(command.path === 'checklist' ? '체크리스트에 반영했습니다.' : '독립 검토 기록을 저장했습니다.');
+      setStatus(command.path === 'checklist' ? '체크리스트에 반영했습니다.' :
+        command.path === 'restart-review' ? '검토를 재개했습니다. 영향도를 다시 계산하세요.' : '독립 검토 기록을 저장했습니다.');
       syncRow(next);
+      if (command.path !== 'checklist' && (mine || criteria.state || criteria.q)) setQueueRevision(value => value + 1);
     } catch (cause) {
       if (!request.current()) return;
       if (cause instanceof CopilotApiError && cause.status === 409) {
@@ -511,10 +550,11 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
   }
 
   const canCreate = account.role !== 'viewer' && capability.enabledActions.includes('CREATE_REQUEST');
+  const filtered = !!query || filter !== 'all' || mine;
   const canCalculate = detail?.allowedActions.includes('RUN_DRY_RUN');
-  const scoped = rows.filter(row => filter === 'all' || row.state === (filter === 'pending' ? 'REVIEW_PENDING' : 'APPROVED'));
-  const filtered = scoped.filter(row => [row.id, operationName(row.spec), row.spec.reason, stateLabel(row.state)]
-    .some(value => value.toLowerCase().includes(query.trim().toLowerCase())));
+  const refreshHint = canCalculate ? '현재 권한으로 영향도를 다시 계산하세요.' :
+    detail?.allowedActions.includes('RESTART_REVIEW') ? '검토를 재개한 뒤 영향도를 다시 계산하세요.' :
+    reviewReasons.REVIEW_REFRESH_REQUIRED;
   const requestList = () => {
     const target = queue.current?.querySelector<HTMLButtonElement>('[aria-current]') ?? queue.current;
     target?.focus({preventScroll: true});
@@ -535,10 +575,11 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
         <h1 aria-current="page"><ReviewIcon name="spark"/>운영 코파일럿</h1>
       </nav>
       <span className="copilot-environment"><ReviewIcon name="layers" size={14}/>로컬 모의 환경</span>
-        {canCreate && <button type="button" className="copilot-primary" aria-expanded={editing} onClick={() => setEditing(value => !value)}>
-          <ReviewIcon name={editing ? 'x' : 'plus'}/>
-          {editing ? '등록 닫기' : '새 변경 요청'}
-        </button>}
+      {canCreate && <button type="button" className={editing || detail ? 'copilot-quiet copilot-new' : 'copilot-primary copilot-new'}
+        aria-expanded={editing} onClick={() => setEditing(value => !value)}>
+        <ReviewIcon name={editing ? 'x' : 'plus'}/>
+        {editing ? '등록 닫기' : '새 변경 요청'}
+      </button>}
       <span className="copilot-account">
         <b aria-hidden="true">{account.user_id.slice(0, 1).toUpperCase()}</b>
         <span>{account.user_id}<small>{account.role === 'approver' ? '승인자' : account.role === 'viewer' ? '열람자' : '요청자'} · {account.tenant} / {account.team}</small></span>
@@ -566,23 +607,31 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
       <div className="copilot-layout">
         <aside className="copilot-queue" ref={queue} tabIndex={-1} aria-labelledby="copilot-list-title" aria-busy={listing}>
           <div className="copilot-queue-tools">
-            <header className="copilot-card-heading"><h2 id="copilot-list-title">변경 요청 <span>{filtered.length}{cursor && '+'}</span></h2><button type="button" className="copilot-quiet" aria-label="목록 갱신" title="목록 갱신" onClick={() => void loadList()}><ReviewIcon name="refresh"/></button></header>
+            <header className="copilot-card-heading">
+              <h2 id="copilot-list-title">변경 요청 <span>{rows.length}{cursor && '+'}</span></h2>
+              {account.role === 'approver' && capability.phase >= 2 &&
+                <button type="button" className="copilot-quiet copilot-mine" aria-pressed={mine} onClick={() => setMine(value => !value)}><ReviewIcon name="user" size={14}/>내 담당</button>}
+              <button type="button" className="copilot-quiet" aria-label="목록 갱신" title="목록 갱신" onClick={() => setQueueRevision(value => value + 1)}><ReviewIcon name="refresh"/></button>
+            </header>
             <div className="copilot-search"><ReviewIcon name="search" size={15}/>
-              <input ref={searchBox} type="search" aria-label="불러온 요청 검색" aria-keyshortcuts="/" placeholder="ID, 대상, 사유 검색" value={query} onChange={event => setQuery(event.target.value)}/>
+              <input ref={searchBox} type="search" aria-label="변경 요청 검색" aria-keyshortcuts="/" maxLength={200}
+                placeholder="ID, 대상, 사유 검색" value={query} onChange={event => setQuery(event.target.value)}
+                onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}/>
               {!query && <kbd aria-hidden="true">/</kbd>}
             </div>
-            <div role="group" aria-label="불러온 요청 상태" className="copilot-filter">
+            <div role="group" aria-label="요청 상태" className="copilot-filter">
               {(Object.keys(queueFilters) as (keyof typeof queueFilters)[]).map(key =>
                 <button type="button" key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>{queueFilters[key]}</button>)}
             </div>
           </div>
-          {!filtered.length && <p className="copilot-note">{listing ? '요청을 불러오는 중입니다.' : query || filter !== 'all' ? '불러온 요청 중 일치하는 항목이 없습니다.' : '현재 열람할 수 있는 요청이 없습니다.'}</p>}
-          {filtered.map(row => <button type="button" className="copilot-queue-row" aria-current={row.id === selectedId || undefined}
+          {!rows.length && <p className="copilot-note" role="status">{listing ? '요청을 불러오는 중입니다.' : filtered ? '조건에 맞는 요청이 없습니다.' : '현재 열람할 수 있는 요청이 없습니다.'}</p>}
+          {!rows.length && !listing && filtered && <p className="copilot-note">검색어를 지우고 {mine && '‘내 담당’을 해제한 뒤 '}‘전체’를 선택하세요.</p>}
+          {rows.map(row => <button type="button" className="copilot-queue-row" aria-current={row.id === selectedId || undefined}
             key={row.id} onClick={() => {setStatus(''); focusRequest.current = true; void open(row.id);}}>
             <small><span data-state={row.state}>{stateLabel(row.state)}</span><code className="review-mono">#{row.id.slice(0, 8)}</code></small>
             <strong><ReviewIcon name={operationIcon[row.spec.kind]} size={15}/>{operationName(row.spec)}</strong><span>{row.spec.reason}</span>
           </button>)}
-          {cursor && <button type="button" className="copilot-quiet copilot-more" onClick={() => void loadList(cursor)}>요청 더 보기</button>}
+          {cursor && <button type="button" className="copilot-quiet copilot-more" disabled={listing} onClick={() => void loadList(cursor)}>요청 더 보기</button>}
         </aside>
         <div className="copilot-results" aria-busy={loading || writing}>
           {detail && <nav className="copilot-quicknav" aria-label="요청 내 이동">
@@ -598,8 +647,8 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
             }}>{detail.approval ? '승인 기록' : '승인 검토'}</button>}
           </nav>}
           {!detail && <section className="copilot-card copilot-placeholder"><ReviewIcon name="inbox" size={26}/>
-            <h2>{loading || listing ? '요청 확인 중' : rows.length ? '검토할 요청을 선택하세요' : '등록된 변경 요청이 없습니다'}</h2>
-            {!loading && !listing && <p className="copilot-note">{rows.length ? '변경 전후와 적용 규정, 원복 조건을 함께 확인할 수 있습니다.' : canCreate ? '새 변경 요청을 등록하면 승인 전에 영향도를 계산할 수 있습니다.' : '새 요청이 등록되면 목록을 갱신하세요.'}</p>}
+            <h2>{loading || listing ? '요청 확인 중' : rows.length ? '검토할 요청을 선택하세요' : filtered ? '검색 결과가 없습니다' : '열람할 변경 요청이 없습니다'}</h2>
+            {!loading && !listing && <p className="copilot-note">{rows.length ? '변경 전후와 적용 규정, 원복 조건을 함께 확인할 수 있습니다.' : filtered ? '검색어나 상태 필터를 변경하세요.' : canCreate ? '새 변경 요청을 등록하면 승인 전에 영향도를 계산할 수 있습니다.' : '새 요청이 등록되면 목록을 갱신하세요.'}</p>}
           </section>}
           {detail && <>
             <div className="copilot-analysis">
@@ -621,17 +670,21 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
               <dl className="copilot-clocks"><div><dt>유효 시점</dt><dd><Moment value={detail.effectiveAt}/></dd></div>
                 <div><dt>관측 시점</dt><dd><Moment value={detail.knownAsOf}/></dd></div></dl>
               {!detail.dryRun && detail.dryRunStatus !== 'REVIEW_REFRESH_REQUIRED' && <p className="copilot-note">아직 계산 결과가 없습니다.</p>}
-              {detail.dryRun && detail.reviewGate === 'HOLD' && detail.state === 'REVIEW_PENDING' && <p className="copilot-note">현재 검토 보류 상태입니다.</p>}
+              {detail.state === 'REVIEW_PENDING' && !canCalculate &&
+                <p className="copilot-note">인계된 요청은 작성자와 현재 담당자만 영향도를 다시 계산할 수 있습니다.</p>}
+              {detail.dryRun && detail.reviewGate === 'HOLD' && detail.state === 'REVIEW_PENDING' && <p className="copilot-note">승인 요건을 충족하지 않아 적용이 잠겼습니다.</p>}
               {detail.reasonCodes.some(code => reviewReasons[code]) && <ul className="copilot-notes">
-                {detail.reasonCodes.flatMap(code => reviewReasons[code] ? [<li key={code}>{reviewReasons[code]}</li>] : [])}
+                {detail.reasonCodes.flatMap(code => reviewReasons[code] ?
+                  [<li key={code}>{code === 'REVIEW_REFRESH_REQUIRED' ? refreshHint : reviewReasons[code]}</li>] : [])}
               </ul>}
               {detail.policyTrace && <PolicyTimeline key={detail.id} trace={detail.policyTrace}
                 permission={detail.spec.kind === 'PERMISSION'} approved={!!detail.approval}
                 selectedPin={source?.pinId} onSource={(event, pin) => void openSource(event, pin)}/>}
+              <ReviewHistory key={`${detail.id}:${detail.reviewVersion}`} history={detail.reviewHistory}/>
             </section>
             {capability.phase >= 3 && <CopilotExecution key={detail.approval?.id ?? detail.id} detail={detail} client={client} busy={writing || loading}
               onRefreshDetail={id => {void open(id, true, true);}} onAccessLost={cause => failure(cause, true)}/>}
-            {detail.dryRun && <Impact result={detail.dryRun} onSource={(event, pin) => void openSource(event, pin)}/>}
+            {detail.dryRun && <Impact key={detail.dryRun.simulationId} result={detail.dryRun} trace={detail.impactTrace} onSource={(event, pin) => void openSource(event, pin)}/>}
             <section className="copilot-card">
               <header className="copilot-card-heading"><h2><ReviewIcon name="history" size={18}/>관측 시점 비교</h2></header>
               <p className="copilot-note">요청의 유효 시점을 고정하고 관측 시점만 바꿔 비교합니다.</p>

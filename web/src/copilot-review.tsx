@@ -1,7 +1,7 @@
-import {useState, type FormEvent, type MouseEvent} from 'react';
+import {useRef, useState, type FormEvent, type MouseEvent} from 'react';
 import {ReviewIcon} from './review-icons';
 import {reviewActionAvailable, type CopilotDetail, type ReviewCommand, type ReviewConditions, type SourcePin} from './copilot-api';
-import {approvalTime, conditionErrors, conditionFields, defaultConditions, rollbackSummary} from './copilot-conditions';
+import {approvalTime, conditionErrors, conditionFields, defaultConditions, rollbackSummary, sameConditions} from './copilot-conditions';
 import './copilot-conditions.css';
 
 const recommendationNames = {
@@ -15,7 +15,10 @@ const checklistNames: Record<string, string> = {
   'policy-evidence': '현재 규정과 인용 근거 확인',
   'rollback-bounds': '원복 범위와 조건 확인',
 };
-const commandNames = {REJECT: '반려', DEFER: '보류', HANDOVER: '담당 인계', CANCEL: '요청 취소', REOPEN: '검토 재개'};
+const commandNames = {
+  REJECT: '반려', DEFER: '보류', HANDOVER: '담당 인계', CANCEL: '요청 취소',
+  REOPEN: '검토 재개', RESTART_REVIEW: '현재 권한으로 검토 재개',
+};
 type Command = keyof typeof commandNames;
 
 function conditionsFrom(form: HTMLFormElement): ReviewConditions {
@@ -39,7 +42,7 @@ function RollbackSummary({conditions}: {conditions: ReviewConditions}) {
   return <div className="copilot-rollback-summary">
     <strong>자동 원복 조건</strong>
     <dl>
-      <div><dt>적용 시간</dt><dd>{summary.ttl}</dd></div>
+      <div><dt>적용 기한</dt><dd>{summary.ttl}</dd></div>
       <div><dt>관측 기준</dt><dd>{summary.observation}</dd></div>
       <div><dt>오류율</dt><dd>{summary.errorRate}</dd></div>
       <div><dt>규정 충돌</dt><dd>{summary.conflict}</dd></div>
@@ -52,8 +55,8 @@ function ExposureTimeline({conditions}: {conditions: ReviewConditions}) {
   const monitoring = conditions.errorThresholdBps !== null || conditions.conflictThreshold !== null;
   const windows = Math.floor(ttl / window);
   const showDeadline = monitoring && deadline < ttl;
-  return <figure className="copilot-exposure" aria-label="적용 후 자동 원복 시간">
-    <figcaption><span>적용 시작</span><strong>최대 {ttl % 60 === 0 ? `${ttl / 60}분` : `${ttl}초`} 후 원복</strong></figcaption>
+  return <figure className="copilot-exposure" aria-label="적용 후 원복 기준 시간">
+    <figcaption><span>적용 시작</span><strong>원복 기준 {ttl % 60 === 0 ? `${ttl / 60}분` : `${ttl}초`}</strong></figcaption>
     <svg width="100%" height="24" aria-hidden="true">
       <line x1="0%" x2="100%" y1="12" y2="12" stroke="currentColor" strokeWidth="1.5"/>
       {monitoring && windows <= 30 && Array.from({length: windows}, (_, index) => {
@@ -65,26 +68,58 @@ function ExposureTimeline({conditions}: {conditions: ReviewConditions}) {
       <circle cx="100%" cy="12" r="4" fill="currentColor"/>
       {showDeadline && <line x1={`${100 * deadline / ttl}%`} x2={`${100 * deadline / ttl}%`} y1="2" y2="22" stroke="var(--status-warn)" strokeWidth="2"/>}
     </svg>
-    <p>{monitoring ? `${window}초마다 집계` : '시간 만료 시에만 원복'}{showDeadline && <span>관측 기한 {deadline}초</span>}</p>
+    <p>{monitoring ? `${window}초마다 집계` : '시간 만료만 사용'}{showDeadline && <span>관측 기한 {deadline}초</span>}</p>
+    <p>워커가 다음 확인 때 원복합니다. 워커가 멈추면 원복이 늦어집니다.</p>
   </figure>;
 }
 
-function ConditionsForm({disabled, onConfirm}: {disabled: boolean; onConfirm: (conditions: ReviewConditions) => void}) {
-  const [conditions, setConditions] = useState(defaultConditions);
+function ConditionsForm({detail, busy, onCommand}: Pick<Args, 'detail' | 'busy' | 'onCommand'>) {
+  const high = detail.riskAssessment?.riskLevel === 'High';
+  const checklist = high ? detail.checklist : undefined;
+  const bounds = checklist?.items.find(item => item.id === 'rollback-bounds');
+  const reviewed = bounds?.confirmed ? checklist?.confirmedConditions : null;
+  const [conditions, setConditions] = useState(reviewed ?? defaultConditions);
   const errors = conditionErrors(conditions);
   const invalid = Object.keys(errors).length > 0;
+  const matches = sameConditions(conditions, reviewed);
+  const canApprove = reviewActionAvailable(detail, 'APPROVE_WITH_CONDITIONS');
+  const editable = !busy && (canApprove || reviewActionAvailable(detail, 'CHECKLIST'));
+  const locked = busy || !canApprove || invalid || (high && !matches);
+  const checks = checklist?.items.filter(item => item.id !== 'rollback-bounds') ?? [];
+  const count = checks.filter(item => item.confirmed).length + Number(matches);
+  const form = useRef<HTMLFormElement>(null);
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (disabled) return;
+    if (locked) return;
     const current = conditionsFrom(event.currentTarget);
     setConditions(current);
-    if (!Object.keys(conditionErrors(current)).length) onConfirm(current);
+    if (Object.keys(conditionErrors(current)).length || (high && !sameConditions(current, reviewed))) return;
+    onCommand({path: 'decision', payload: {action: 'APPROVE_WITH_CONDITIONS', conditions: current}});
   }
 
-  return <form className="copilot-review-form copilot-conditions" onSubmit={submit}
+  return <>
+    {checklist && <fieldset className="copilot-checklist" disabled={!editable}>
+      <legend>승인 전 필수 확인 <span className="review-mono" aria-live="polite">{count} / {checklist.items.length}</span></legend>
+      {checks.map(item => <label key={item.id}>
+        <input type="checkbox" checked={item.confirmed} disabled={item.confirmed} onChange={() => onCommand({
+          path: 'checklist', payload: {checklistDefinitionId: checklist.definitionId, itemId: item.id},
+        })}/>
+        <span>{checklistNames[item.id] ?? item.id}</span>
+      </label>)}
+      {bounds && <button type="button" className="copilot-quiet copilot-jump-bounds" onClick={() => {
+        const target = form.current?.querySelector<HTMLElement>('input[aria-invalid="true"], .copilot-bounds input:enabled') ??
+          form.current?.querySelector<HTMLElement>('[name="activeTtlSeconds"]');
+        target?.focus({preventScroll: true});
+        target?.scrollIntoView({block: 'center'});
+      }}>
+        <ReviewIcon name={matches ? 'ring' : 'arrow'} size={15}/>
+        {matches ? '확인한 원복 조건 보기' : '원복 조건 검토하기'}
+      </button>}
+    </fieldset>}
+    <form ref={form} className="copilot-review-form copilot-conditions" onSubmit={submit}
     onInput={event => setConditions(conditionsFrom(event.currentTarget))}>
-    <fieldset disabled={disabled}>
+    <fieldset disabled={!editable}>
       <legend>조건부 승인 설정</legend>
       {invalid ? <p className="copilot-exposure copilot-exposure-error">입력 오류를 수정하면 원복 시간을 확인할 수 있습니다.</p> :
         <ExposureTimeline conditions={conditions}/>}
@@ -94,7 +129,7 @@ function ConditionsForm({disabled, onConfirm}: {disabled: boolean; onConfirm: (c
           return <div key={name}>
             <label htmlFor={id}>{label}</label>
             <input id={id} name={name} type="number" min={min} max={max} step={1} required={!optional}
-              defaultValue={defaultConditions[name] ?? ''} aria-invalid={!!errors[name]}
+              defaultValue={(reviewed ?? defaultConditions)[name] ?? ''} aria-invalid={!!errors[name]}
               aria-describedby={errors[name] ? `${id}-error` : optional ? 'copilot-threshold-help' : undefined}/>
             {errors[name] && <p id={`${id}-error`} className="copilot-condition-error" role="alert">{errors[name]}</p>}
           </div>;
@@ -102,11 +137,21 @@ function ConditionsForm({disabled, onConfirm}: {disabled: boolean; onConfirm: (c
       </div>
       <p className="copilot-note" id="copilot-threshold-help">100bp는 1%입니다. 임계치를 비우면 해당 조건을 사용하지 않습니다.</p>
       <div aria-live="polite" aria-atomic="true">{!invalid && <RollbackSummary conditions={conditions}/>}</div>
-      <div className="copilot-form-footer"><button className="copilot-primary" type="submit" disabled={invalid}>
-        <ReviewIcon name={disabled || invalid ? 'lock' : 'check'} size={15}/>조건부 승인
+      {checklist && bounds && <div className="copilot-checklist copilot-bounds">
+        <p role="status">{reviewed && !matches && !invalid && '조건이 바뀌었습니다. 아래 항목을 다시 확인하세요.'}</p>
+        <label>
+          <input type="checkbox" checked={matches} disabled={invalid || matches} onChange={() => onCommand({
+            path: 'checklist', payload: {checklistDefinitionId: checklist.definitionId, itemId: bounds.id, conditions},
+          })}/>
+          <span>{checklistNames[bounds.id]}</span>
+        </label>
+      </div>}
+      <div className="copilot-form-footer"><button className="copilot-primary" type="submit" disabled={locked}>
+        <ReviewIcon name={locked ? 'lock' : 'check'} size={15}/>조건부 승인
       </button></div>
     </fieldset>
-  </form>;
+    </form>
+  </>;
 }
 
 function AdditionalActions({actions, busy, onCommand}: {actions: Command[]; busy: boolean; onCommand: (command: ReviewCommand) => void}) {
@@ -118,6 +163,7 @@ function AdditionalActions({actions, busy, onCommand}: {actions: Command[]; busy
     const reason = String(form.get('reason') ?? '').trim();
     if (action === 'REJECT' || action === 'DEFER') onCommand({path: 'decision', payload: {action, reason}});
     else if (action === 'HANDOVER') onCommand({path: 'handover', payload: {assigneeRef: String(form.get('assigneeRef') ?? '').trim(), reason}});
+    else if (action === 'RESTART_REVIEW') onCommand({path: 'restart-review', payload: {reason}});
     else onCommand({path: action === 'CANCEL' ? 'cancel' : 'reopen', payload: {reason}});
   }
 
@@ -126,6 +172,7 @@ function AdditionalActions({actions, busy, onCommand}: {actions: Command[]; busy
     <form className="copilot-review-form" onSubmit={submit}>
       <fieldset disabled={busy} aria-label={commandNames[action]}>
         <input type="hidden" name="action" value={action}/>
+        {action === 'RESTART_REVIEW' && <p className="copilot-note">기존 확인은 해제됩니다. 재개한 뒤 영향도를 다시 계산하세요.</p>}
         {action === 'HANDOVER' && <label>인계 담당자 ID<input name="assigneeRef" maxLength={80} required/></label>}
         <label>{commandNames[action]} 사유<textarea name="reason" rows={2} maxLength={1000} required/></label>
         <div className="copilot-form-footer"><button className="copilot-quiet" type="submit">{commandNames[action]} 기록</button></div>
@@ -145,7 +192,6 @@ type Args = {
 export function CopilotReview({detail, phase, busy, onCommand, onSource}: Args) {
   // A new simulation against a changed target cannot describe a past approval.
   const risk = detail.executionId ? null : detail.riskAssessment;
-  const checklist = detail.checklist;
   const approval = detail.approval;
   const actions = (Object.keys(commandNames) as Command[]).filter(action => reviewActionAvailable(detail, action));
   const canCheck = reviewActionAvailable(detail, 'CHECKLIST');
@@ -157,7 +203,10 @@ export function CopilotReview({detail, phase, busy, onCommand, onSource}: Args) 
         <i aria-hidden="true"><i/><i/><i/></i>{risk.riskLevel === 'High' ? '고위험' : risk.riskLevel === 'Medium' ? '중위험' : '저위험'}</span>}
     </header>
     {!approval && detail.assigneeRef && <p className="copilot-note">검토 담당자 {detail.assigneeRef}</p>}
-    {!risk && !approval && <p className="copilot-note">{detail.executionId ? '현재 권한으로 승인 근거를 확인할 수 없습니다.' : '영향도를 계산하면 위험 등급과 권고를 확인할 수 있습니다.'}</p>}
+    {!risk && !approval && <p className="copilot-note">{detail.executionId ? '현재 권한으로 승인 근거를 확인할 수 없습니다.' :
+      actions.includes('RESTART_REVIEW') ? '열람 범위가 바뀌었습니다. 검토를 재개하면 새 영향도를 계산할 수 있습니다.' :
+      detail.allowedActions.includes('RUN_DRY_RUN') ? '영향도를 계산하면 위험 등급과 권고를 확인할 수 있습니다.' :
+      '현재 권한과 요청 상태에서는 검토를 진행할 수 없습니다.'}</p>}
     {risk && <>
       <div className="copilot-verdict"><ReviewIcon name={risk.recommendation === 'HOLD' ? 'lock' : 'spark'} size={21}/>
         {recommendationNames[risk.recommendation]}</div>
@@ -169,25 +218,30 @@ export function CopilotReview({detail, phase, busy, onCommand, onSource}: Args) 
       </ul>}
       {risk.requiredConditions.length > 0 && <p className="copilot-note copilot-requirements"><ReviewIcon name="shield" size={15}/>{risk.requiredConditions.map(code => conditionNames[code] ?? code).join(' · ')}</p>}
       {detail.state === 'REVIEW_PENDING' && detail.reviewGate === 'CHECKLIST_REQUIRED' && !canCheck && <p className="copilot-note">독립 승인자의 항목별 확인이 필요합니다.</p>}
-      {detail.state === 'REVIEW_PENDING' && risk.riskLevel === 'High' && checklist && checklist.items.length > 0 && <fieldset className="copilot-checklist" disabled={busy || !canCheck}>
-        <legend>승인 전 필수 확인 <span className="review-mono">{checklist.items.filter(item => item.confirmed).length} / {checklist.items.length}</span></legend>
-        {checklist.items.map(item => <label key={item.id}>
-          <input type="checkbox" checked={item.confirmed} disabled={item.confirmed} onChange={() => onCommand({
-            path: 'checklist', payload: {checklistDefinitionId: checklist.definitionId, itemId: item.id},
-          })}/>
-          <span>{checklistNames[item.id] ?? item.id}</span>
-        </label>)}
-      </fieldset>}
-      {detail.state === 'REVIEW_PENDING' && risk.recommendation === 'APPROVE' && <button className="copilot-primary" type="button"
-        disabled={busy || !reviewActionAvailable(detail, 'APPROVE')} onClick={() => onCommand({path: 'decision', payload: {action: 'APPROVE'}})}>승인</button>}
-      {detail.state === 'REVIEW_PENDING' && risk.recommendation === 'APPROVE_WITH_CONDITIONS' && <ConditionsForm
-        key={detail.reviewVersion} disabled={busy || !reviewActionAvailable(detail, 'APPROVE_WITH_CONDITIONS')}
-        onConfirm={conditions => onCommand({path: 'decision', payload: {action: 'APPROVE_WITH_CONDITIONS', conditions}})}/>}
+      {detail.state === 'REVIEW_PENDING' && risk.recommendation === 'APPROVE' && <>
+        <RollbackSummary conditions={defaultConditions}/>
+        <button className="copilot-primary" type="button" disabled={busy || !reviewActionAvailable(detail, 'APPROVE')}
+          onClick={() => onCommand({path: 'decision', payload: {action: 'APPROVE'}})}>승인</button>
+      </>}
+      {detail.state === 'REVIEW_PENDING' && risk.recommendation === 'APPROVE_WITH_CONDITIONS' && risk.riskLevel !== 'High' &&
+        !reviewActionAvailable(detail, 'APPROVE_WITH_CONDITIONS') && <p className="copilot-note">독립 승인자가 적용 시간과 원복 조건을 설정합니다.</p>}
+      {detail.state === 'REVIEW_PENDING' && risk.recommendation === 'APPROVE_WITH_CONDITIONS' &&
+        (canCheck || reviewActionAvailable(detail, 'APPROVE_WITH_CONDITIONS')) && <ConditionsForm
+        key={`${detail.id}:${detail.reviewVersion}:${detail.dryRun?.simulationId}`}
+        detail={detail} busy={busy} onCommand={onCommand}/>}
     </>}
     {approval && <div className="copilot-approval">
       <strong>{approval.action === 'APPROVE_WITH_CONDITIONS' ? '조건부 승인 완료' : '승인 완료'}</strong>
-      <p className="copilot-note">승인자 {approval.approverRef} · <time className="review-mono" dateTime={approval.createdAt}>{approvalTime(approval.createdAt)} KST</time></p>
-      {!detail.executionId && <p className="copilot-note">시작 요청 기한 <time className="review-mono" dateTime={approval.expiresAt}>{approvalTime(approval.expiresAt)} KST</time></p>}
+      {phase === 2 && <p className="copilot-note">이 환경은 승인까지 지원합니다. 카나리는 Phase&nbsp;3에서 별도로 시작합니다.</p>}
+      <dl className="copilot-approval-meta">
+        <dt>승인자</dt><dd>{approval.approverRef}</dd>
+        <dt>승인 시각</dt>
+        <dd><time className="review-mono" dateTime={approval.createdAt}>{approvalTime(approval.createdAt)} KST</time></dd>
+        {!detail.executionId && <>
+          <dt>시작 요청 기한</dt>
+          <dd><time className="review-mono" dateTime={approval.expiresAt}>{approvalTime(approval.expiresAt)} KST</time></dd>
+        </>}
+      </dl>
       <ExposureTimeline conditions={approval.conditions}/>
       <RollbackSummary conditions={approval.conditions}/>
       {detail.executionId && detail.riskAssessment && <details className="copilot-current-risk">
@@ -196,8 +250,7 @@ export function CopilotReview({detail, phase, busy, onCommand, onSource}: Args) 
         <strong>{recommendationNames[detail.riskAssessment.recommendation]}</strong>
         <ul>{detail.riskAssessment.keyEvidence.map((item, index) => <li key={index}>{item.description}</li>)}</ul>
       </details>}
-      {phase === 2 && <p className="copilot-note">승인 기록이 보존되었습니다. 카나리 실행은 다음 단계에서 제공됩니다.</p>}
     </div>}
-    {actions.length > 0 && <AdditionalActions actions={actions} busy={busy} onCommand={onCommand}/>}
+    {actions.length > 0 && <AdditionalActions key={`${detail.id}:${detail.reviewVersion}`} actions={actions} busy={busy} onCommand={onCommand}/>}
   </section>;
 }
