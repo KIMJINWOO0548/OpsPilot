@@ -167,7 +167,13 @@ def available(source: Source, case: Case) -> bool:
             and (source.valid_to is None or case.effective_at < source.valid_to))
 
 
-def load_dataset(manifest: str | Path, split: str = 'dev', *, allow_holdout=False) -> Dataset:
+def load_dataset(
+    manifest: str | Path,
+    split: str = 'dev',
+    *,
+    allow_holdout=False,
+    expected_manifest_sha256: str | None = None,
+) -> Dataset:
     if split not in ('train', 'dev', 'holdout'):
         raise ValueError('invalid split')
     if split == 'holdout' and not allow_holdout:
@@ -175,6 +181,10 @@ def load_dataset(manifest: str | Path, split: str = 'dev', *, allow_holdout=Fals
     path = Path(manifest).resolve()
     try:
         raw = path.read_bytes()
+        # Validate the exact bytes being parsed before opening any source or label snapshot.
+        manifest_sha256 = hashlib.sha256(raw).hexdigest()
+        if expected_manifest_sha256 is not None and manifest_sha256 != expected_manifest_sha256:
+            raise ValueError('dataset manifest SHA256 mismatch')
         doc = json.loads(raw)
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise ValueError(f'cannot read manifest: {exc}') from exc
@@ -255,8 +265,7 @@ def load_dataset(manifest: str | Path, split: str = 'dev', *, allow_holdout=Fals
                 raise ValueError(f'{case.case_id}: gold evidence is unauthorized or unknown as of query')
             if case.expected_state in ('SUPPORTED', 'CONFLICT') and not available(source, case):
                 raise ValueError(f'{case.case_id}: gold evidence is outside valid time')
-    return Dataset(doc['dataset_id'], hashlib.sha256(raw).hexdigest(), split,
-                   doc['purpose'], sources, cases)
+    return Dataset(doc['dataset_id'], manifest_sha256, split, doc['purpose'], sources, cases)
 
 
 class Prediction(BaseModel):

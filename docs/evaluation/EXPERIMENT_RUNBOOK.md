@@ -9,6 +9,8 @@
 
 이 예시는 합성 원문 15개와 작성자 라벨 30개를 사용한다. 모든 보류와 정답 복사라는 입력 fixture 두 개를 채점한다. **B0/B2 검색기나 AI 알고리즘을 실행하지 않는다.** 출력의 `CONTRACT_CHECK_NOT_BENCHMARK`, `research_performance_claim_allowed=false`, missing B1/B3/B4를 유지한다. 계약 수치로 정확도·개선율·95점·산업 성능을 홍보하지 않는다.
 
+잘못된 조치와 근거 누락을 구분하려면 위의 `eval_compare.py` 실행에 `--diagnostics`를 추가한다. [관측 시점별 진단](../design/OBSERVATION_DIAGNOSTICS.md)은 업무 시점을 고정한 채 관측 시점만 바뀐 쌍을 집계한다. 기존 점수와 보정 선택은 유지한다. 채점 코드가 바뀌어 이전 버전의 보정 해시가 맞지 않으면 현재 버전으로 dev 보정을 다시 생성한다. 합성 예시의 라벨과 실제 holdout을 섞지 않는다.
+
 새 파일로 결과를 보관하려면 다음 옵션을 사용한다. 기존 파일은 덮어쓰지 않는다.
 
 ```powershell
@@ -25,7 +27,9 @@
 | prediction JSONL | case_id, action(null=abstain), evidence_ids, confidence(유한 0..1) |
 | experiment manifest | schema_version, experiment_id, split, dataset path/hash/commit, code_commit, seed, target_coverage, bootstrap_iterations, spend_limit_usd, baselines |
 | baseline | predictions path/hash, conditions, implementation_status(fixture/implemented), wall_seconds, usd_cost_total |
-| conditions | provider, model_id/revision, temperature, prompt_sha256(null은 fixture만), retrieval_k, context_budget_tokens, hardware |
+| conditions | provider, model_id/revision, temperature, prompt_sha256, retrieval_k, context_budget_tokens, hardware |
+
+실제 모델 실험은 프롬프트의 SHA-256을 남기고 고정 예시에서만 `null`을 사용한다. 현 스키마는 구현 상태와 이 필드의 조합을 강제하지 않으므로 실험 담당자가 제출 전에 확인한다.
 
 모든 상대 path는 해당 manifest 디렉터리에 갇혀야 한다. case와 source group은 따로 ID를 갖는다. 같은 사건의 반복 질문을 독립 표본으로 세지 않도록 case의 source들은 동일한 bootstrap group에 속해야 한다. 복수 source group을 연결해야 하는 사건은 상위 incident family를 미리 정의해야 한다.
 

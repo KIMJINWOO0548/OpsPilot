@@ -90,9 +90,11 @@ def write_new(path, value):
         stream.write('\n')
 
 
-def compare(path: Path, *, allow_holdout=False):
+def compare(path: Path, *, allow_holdout=False, diagnostics=False, require_dev=False):
     raw = path.read_bytes()
     run = Experiment.model_validate_json(raw)
+    if require_dev and run.split != 'dev':
+        raise ValueError('holdout cannot write calibration; calibrate only on dev')
     if len(run.baselines) < 2:
         raise ValueError('at least two baseline prediction files are required')
     if sum(b.usd_cost_total for b in run.baselines.values()) > run.spend_limit_usd:
@@ -139,8 +141,14 @@ def compare(path: Path, *, allow_holdout=False):
                     or choice['achieved_coverage'] is None
                     or choice['achieved_coverage'] < run.target_coverage):
                 raise ValueError(f'{name}: valid reached dev calibration required before holdout access')
-    dataset = load_dataset(path.parent / run.dataset.path, run.split, allow_holdout=allow_holdout)
+    dataset = load_dataset(
+        path.parent / run.dataset.path,
+        run.split,
+        allow_holdout=allow_holdout,
+        expected_manifest_sha256=dataset_hash,
+    )
     results, filtered = {}, {}
+    diagnostic_results = {}
     for name in names:
         baseline = run.baselines[name]
         predictions = read_jsonl(checked_bytes(path.parent, baseline.predictions.model_dump()))
@@ -160,6 +168,10 @@ def compare(path: Path, *, allow_holdout=False):
                          'submitted_wall_seconds': baseline.wall_seconds,
                          'submitted_usd_cost_total': baseline.usd_cost_total,
                          'predictions_sha256': baseline.predictions.sha256}
+        if diagnostics:
+            from opspilot_x.evaluation_diagnostics import diagnose
+
+            diagnostic_results[name] = diagnose(dataset, predictions, threshold=threshold)
     paired = {}
     for left, right in combinations(names, 2):
         a, b = results[left], results[right]
@@ -190,6 +202,13 @@ def compare(path: Path, *, allow_holdout=False):
         'missing_baselines': [f'B{i}' for i in range(5) if f'B{i}' not in names],
         'baselines': results, 'paired': paired,
     }
+    if diagnostics:
+        module = root / 'src/opspilot_x/evaluation_diagnostics.py'
+        report['diagnostics'] = {
+            'basis': 'submitted_predictions',
+            'module_sha256': hashlib.sha256(module.read_bytes()).hexdigest(),
+            'baselines': diagnostic_results,
+        }
     return report, calibration
 
 
@@ -199,16 +218,22 @@ def main():
     parser.add_argument('--output', type=Path)
     parser.add_argument('--calibration-out', type=Path)
     parser.add_argument('--allow-holdout', action='store_true')
+    parser.add_argument(
+        '--diagnostics',
+        action='store_true',
+        help='Include aggregate citation, action and observation-change counts',
+    )
     args = parser.parse_args()
     try:
         targets = [p.resolve() for p in (args.output, args.calibration_out) if p]
         if len(set(targets)) != len(targets) or any(p.exists() for p in targets):
             raise ValueError('output path already exists or output paths overlap')
-        if args.calibration_out:
-            doc = json.loads(args.experiment.read_bytes())
-            if doc.get('split') != 'dev':
-                raise ValueError('holdout cannot write calibration; calibrate only on dev')
-        report, calibration = compare(args.experiment.resolve(), allow_holdout=args.allow_holdout)
+        report, calibration = compare(
+            args.experiment.resolve(),
+            allow_holdout=args.allow_holdout,
+            diagnostics=args.diagnostics,
+            require_dev=args.calibration_out is not None,
+        )
         if args.calibration_out:
             write_new(args.calibration_out, calibration)
         if args.output:
@@ -216,7 +241,15 @@ def main():
         print(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False))
         return 0
     except (ValueError, OSError, KeyError, TypeError) as exc:
-        print(f'ERROR: {exc}', file=sys.stderr)
+        if args.diagnostics:
+            # Validation errors may quote rejected source IDs, notes or local paths.
+            print(
+                f'ERROR: {type(exc).__name__} during diagnostics. '
+                'Check the experiment inputs, access and output paths.',
+                file=sys.stderr,
+            )
+        else:
+            print(f'ERROR: {exc}', file=sys.stderr)
         return 1
 
 
