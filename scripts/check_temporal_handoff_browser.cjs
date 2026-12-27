@@ -9,6 +9,8 @@ const analysis={state:'SUPPORTED',recommended_action:'manual_inspection',reason:
 (async()=>{const browser=await chromium.launch({headless:true,executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe'});const page=await browser.newPage({viewport:{width:1440,height:900},reducedMotion:'reduce'});const posts=[],errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/*',async route=>{const u=new URL(route.request().url());if(u.origin!=='http://opspilot.test')return route.abort();let data;
  if(u.pathname==='/health')data={ok:true};
+ // Phase 0 does not mount the optional v2 router.
+ else if(u.pathname==='/api/v2/capabilities'&&route.request().method()==='GET')return route.fulfill({status:404,json:{detail:'Not Found'}});
  else if(u.pathname==='/api/v1/auth/me')data={user_id:'engineer-1',role:'engineer',tenant:'demo',team:'team_a',csrf_token:'synthetic-only'};
  else if(u.pathname==='/api/v1/proposals')data={items:[proposal]};
  else if(u.pathname==='/api/v1/draft-intent'&&route.request().method()==='GET')data={attempt:null};
@@ -21,13 +23,14 @@ const analysis={state:'SUPPORTED',recommended_action:'manual_inspection',reason:
  else if(u.pathname.startsWith('/api/'))throw new Error('Unexpected request '+u.pathname);
  if(data)return route.fulfill({contentType:'application/json',body:JSON.stringify(data)});
  const file=path.resolve(dist,u.pathname==='/'?'index.html':'.'+u.pathname);if(!file.startsWith(dist+path.sep)||!fs.existsSync(file))return route.fulfill({status:404,body:''});return route.fulfill({path:file,contentType:{'.js':'text/javascript','.css':'text/css','.html':'text/html','.woff2':'font/woff2'}[path.extname(file)]});});
- try{await page.goto('http://opspilot.test/');await page.getByRole('button',{name:/Approval Inbox/}).click();await page.locator('.review-request').click();
+ const inbox=page.getByRole('button',{name:'승인함',exact:true});
+ try{await page.goto('http://opspilot.test/');await inbox.click();await page.locator('.review-request').click();
  await page.locator('.review-diff summary').click();
  await page.getByRole('button',{name:'초안 이후 근거 변화 비교'}).click();await page.locator('.comparison-next-step').waitFor();assert.equal(posts[0].body.effective_at,saved.effective_at);assert.equal(posts[0].body.before_known_as_of,saved.known_as_of);
  const viewports=[];for(const width of [1440,390]){await page.setViewportSize({width,height:900});await page.locator('.comparison-next-step').scrollIntoViewIfNeeded();const metrics=await page.evaluate(()=>({width:innerWidth,overflow:document.documentElement.scrollWidth-innerWidth,buttonHeight:document.querySelector('.comparison-next-step button').getBoundingClientRect().height}));assert.equal(metrics.overflow,0);assert.ok(metrics.buttonHeight>=44);viewports.push(metrics);await page.screenshot({path:path.join(out,`temporal-handoff-${width}.png`),fullPage:true});}
  await page.locator('.comparison-next-step button').focus();await page.keyboard.press('Enter');await page.locator('.decision-panel').waitFor();assert.equal(posts.length,2);assert.equal(posts[1].path,'/api/v1/analysis');assert.equal(posts[1].body.effective_at,posts[1].body.known_as_of);assert.notEqual(posts[1].body.effective_at,saved.effective_at);assert.equal(await page.getByRole('button',{name:'작업 초안 생성 →'}).isEnabled(),true);assert.deepEqual(errors,[]);
  await page.setViewportSize({width:1440,height:900});
- await page.getByRole('button',{name:/Approval Inbox/}).click();
+ await inbox.click();
  const proposalLink=page.locator('.review-request');
  const requestHeading=page.locator('.review-topbar h1');
  const invalidAudits=[{contentType:'text/html',body:'<html>Response unavailable</html>'},{json:{items:null}}];
