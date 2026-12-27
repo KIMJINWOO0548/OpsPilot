@@ -9,6 +9,7 @@ from typing import Literal
 from pydantic import Field, ValidationError
 
 from ..pdf_report import _display_value, _FIELD_COLUMNS, _serialize_pdf
+from .canary import matches_conflict_observation
 from .impact import dry_run_digest
 from .review import load_verified_bundle
 from .types import CopilotError, DryRunResult, Input, SourcePin, canonical, digest, utc_text
@@ -100,8 +101,19 @@ def verify_operation_receipt(db, receipt, execution) -> dict:
         if parent_row is None:
             raise _invalid()
         parent = verify_operation_receipt(db, parent_row, execution)
+        if not matches_conflict_observation(
+            db,
+            execution["id"],
+            bundle.conditions,
+            datetime.fromisoformat(parent["occurredAt"]),
+            doc.occurredAt,
+            doc.trigger,
+        ):
+            raise _invalid()
         prior, actor = parent["resultingRevision"], "system:local-rollback"
         before, after = after, before
+    elif "conflictEvidence" in doc.trigger:
+        raise _invalid()
 
     expected_key = operation_key(approval["tenant"], approval["team"], execution["id"], doc.kind)
     expected_input = action_input_digest(approval["approval_digest"], doc.kind, parent_row)
@@ -117,16 +129,17 @@ def verify_operation_receipt(db, receipt, execution) -> dict:
         or doc.approvalId != execution["approval_id"]
         or doc.targetRef != bundle.targetRef
         or doc.policyVersion != bundle.policyVersion
-        or doc.before != before
-        or doc.after != after
+        or canonical(doc.before) != canonical(before)
+        or canonical(doc.after) != canonical(after)
         or doc.appliedReceiptId != (parent_row["id"] if parent_row else None)
         or doc.previousRevision != prior
         or doc.resultingRevision != prior + 1
         or doc.actorRef != actor
-        or doc.trigger != trigger
+        or canonical(doc.trigger) != canonical(trigger)
         or (
             "conditions" in trigger
-            and trigger["conditions"] != bundle.conditions.model_dump(mode="json")
+            and canonical(trigger["conditions"])
+            != canonical(bundle.conditions.model_dump(mode="json"))
         )
         or result.simulationDigest != bundle.simulationDigest
         or dry_run_digest(result) != bundle.simulationDigest
@@ -185,6 +198,16 @@ def _decision_fields(trigger: dict):
         yield "Coverage", trigger["observations"]
     if trigger.get("omittedWindows"):
         yield "Omitted", f"{trigger['omittedWindows']} additional windows with data"
+    if evidence := trigger.get("conflictEvidence"):
+        yield "EIE conflict", evidence["reasonCode"]
+        yield "Observed", evidence["occurredAt"]
+        yield "Recorded", evidence["recordedAt"]
+        yield (
+            "Threshold crossed",
+            f"Event {evidence['ordinal']} in window ending {evidence['windowEnd']}",
+        )
+        for pin in evidence["pins"]:
+            yield "Observed source", f"{pin['sourceId']} {pin['sourceVersion']} {pin['locator']}"
     for window in trigger["windows"]:
         yield "Window end", window["end"]
         yield (
@@ -227,10 +250,17 @@ def render_copilot_receipt(report: dict) -> bytes:
     return _serialize_pdf(rows)
 
 
-def receipt_report(db, receipt_id: str) -> tuple[bytes, str] | None:
+def report_binding(payload: dict, checksum: str) -> str:
+    """Tie the published file to the exact authorized JSON, not only its own bytes."""
+    return digest(
+        ["copilot-pdf-v1", payload["receiptId"], digest(public_receipt(payload)), checksum]
+    )
+
+
+def receipt_report(db, payload: dict) -> tuple[bytes, str] | None:
     row = db.execute(
-        "SELECT pdf_bytes,pdf_digest,status FROM receipt_reports_v2 WHERE receipt_id=?",
-        (receipt_id,),
+        "SELECT pdf_bytes,pdf_digest,status,binding_digest FROM receipt_reports_v2 WHERE receipt_id=?",
+        (payload["receiptId"],),
     ).fetchone()
     if row is None or row["status"] != "READY":
         return None
@@ -239,5 +269,16 @@ def receipt_report(db, receipt_id: str) -> tuple[bytes, str] | None:
         raise _invalid()
     checksum = hashlib.sha256(pdf).hexdigest()
     if checksum != row["pdf_digest"]:
+        raise _invalid()
+    if row["binding_digest"] is None:
+        # Legacy publications have no cross-reference. Compare their immutable
+        # bytes with the deterministic renderer, without changing stored files.
+        try:
+            expected = render_copilot_receipt(public_receipt(payload))
+        except (ValueError, RuntimeError, OSError) as exc:
+            raise _invalid() from exc
+        if expected != pdf:
+            raise _invalid()
+    elif row["binding_digest"] != report_binding(payload, checksum):
         raise _invalid()
     return pdf, checksum

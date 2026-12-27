@@ -168,6 +168,80 @@ def test_approved_request_starts_once_across_keys_and_rolls_back_at_ttl(tmp_path
         assert len(receipts_in_db(path)) == 2
 
 
+def test_expired_ttl_does_not_imply_a_verified_rollback(tmp_path):
+    path = tmp_path / "worker-paused.sqlite3"
+    clock = Clock()
+    with copilot_client(path, phase=3, clock=clock) as client:
+        request_id, approval = approve_change(
+            client,
+            conditions={**CONDITIONS, "errorThresholdBps": None, "conflictThreshold": None},
+        )
+        execution_id = start_change(client, request_id, approval).json()["executionId"]
+        active = advance_worker(client, path, execution_id, clock, "CANARY_ACTIVE")
+        activated = datetime.fromisoformat(active["activatedAt"])
+        deadline = activated + timedelta(seconds=CONDITIONS["activeTtlSeconds"])
+        clock.value = deadline + timedelta(seconds=5)
+        overdue = execution(client, execution_id)
+        assert overdue["state"] == "CANARY_ACTIVE"
+        assert overdue["observation"]["reasons"] == ["TTL_EXPIRED"]
+        assert overdue["rolledBackAt"] is None
+        assert target_state(path) == (2, {"minutes": 20})
+        assert len(receipts_in_db(path)) == 1
+
+        clock.value += timedelta(seconds=10)
+        recovered = advance_worker(client, path, execution_id, clock, "ROLLED_BACK")
+        assert datetime.fromisoformat(recovered["observation"]["activeUntil"]) == deadline
+        assert datetime.fromisoformat(recovered["rolledBackAt"]) == clock.value
+        assert target_state(path) == (3, {"minutes": 30})
+        rollback = next(r for r in recovered["receipts"] if r["kind"] == "ROLLBACK")
+        receipt = client.get(f"{EXECUTIONS}/{execution_id}/receipts/{rollback['id']}").json()
+        assert recovered["rolledBackAt"] == receipt["occurredAt"]
+
+
+def test_late_confirmation_keeps_the_original_observation_deadline(tmp_path):
+    from opspilot_x.copilot.worker import worker_tick
+
+    path = tmp_path / "late-confirmation.sqlite3"
+    clock = Clock()
+    conditions = {**CONDITIONS, "activeTtlSeconds": 1800, "conflictThreshold": None}
+    with copilot_client(path, phase=3, clock=clock) as client:
+        request_id, approval = approve_change(client, conditions=conditions)
+        execution_id = start_change(client, request_id, approval).json()["executionId"]
+        applied_at = clock.value
+        deadline = applied_at + timedelta(seconds=conditions["observationTimeoutSeconds"])
+
+        def stall_after_commit(kind):
+            assert kind == "APPLY"
+            clock.value = datetime.fromisoformat(approval["expiresAt"]) + timedelta(seconds=1)
+
+        worker_tick(path, worker_id="slow", clock=clock, after_effect=stall_after_commit)
+        assert (
+            deadline < clock.value < applied_at + timedelta(seconds=conditions["activeTtlSeconds"])
+        )
+        assert execution(client, execution_id)["state"] == "APPLYING"
+        saved = receipts_in_db(path)
+        assert len(saved) == 1
+
+        # The next lease may confirm the existing effect, never apply it a second time.
+        worker_tick(path, worker_id="recovery", clock=clock)
+        active = execution(client, execution_id)
+        assert active["state"] == "CANARY_ACTIVE"
+        assert datetime.fromisoformat(active["activatedAt"]) == applied_at
+        assert datetime.fromisoformat(active["observation"]["observationDeadline"]) == deadline
+        assert active["observation"]["reasons"] == ["OBSERVATION_TIMEOUT"]
+        assert active["rolledBackAt"] is None
+        assert receipts_in_db(path) == saved
+        assert target_state(path) == (2, {"minutes": 20})
+
+        worker_tick(path, worker_id="monitor", clock=clock)
+        final = execution(client, execution_id)
+        assert final["state"] == "ROLLED_BACK"
+        assert final["reason"] == "OBSERVATION_TIMEOUT"
+        assert datetime.fromisoformat(final["rolledBackAt"]) == clock.value
+        assert len(receipts_in_db(path)) == 2
+        assert target_state(path) == (3, {"minutes": 30})
+
+
 def test_effect_receipts_recover_after_committed_response_loss_and_process_restart(tmp_path):
     from opspilot_x.copilot.worker import worker_tick
 

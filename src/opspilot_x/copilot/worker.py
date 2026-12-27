@@ -13,11 +13,20 @@ from pathlib import Path
 from typing import Callable
 from uuid import uuid4
 
+from pydantic import ValidationError
+
 from .. import auth
+from ..eie import CYCLIC_PRECEDENCE
 from ..schema import Actor
 from . import receipts
 from .api import CopilotContext
-from .canary import Observation, observation_summary
+from .canary import (
+    ConflictCitations,
+    Observation,
+    decision_binding,
+    matches_conflict_observation,
+    observation_summary,
+)
 from .execution import (
     action_input_digest,
     append_execution_event,
@@ -27,7 +36,8 @@ from .execution import (
     operation_key,
 )
 from .impact import _policy_evidence, analysis_for
-from .review import guard_current_approval, load_verified_bundle
+from .policy_trace import citation_pin
+from .review import _active_approver_generation, guard_current_approval, load_verified_bundle
 from .store import current_target, request_spec, verify_workspace, workspace_identity
 from .types import Clocks, CopilotError, ImpactLimits, canonical, digest, utc_text
 
@@ -141,8 +151,10 @@ def _leased(db, lease: Lease, now: datetime):
     ).fetchone()
 
 
-def record_observation(db, execution_id: str, observation: Observation) -> bool:
-    if not observation.registered:
+def record_observation(
+    db, execution_id: str, observation: Observation, *, conflict: ConflictCitations | None = None
+) -> bool:
+    if not observation.registered or (conflict is not None and observation.outcome != "CONFLICT"):
         raise ValueError("Unregistered canary observation")
     occurred = utc_text(observation.occurred_at)
     recorded = utc_text(observation.recorded_at)
@@ -160,7 +172,7 @@ def record_observation(db, execution_id: str, observation: Observation) -> bool:
                 observation.outcome,
                 occurred,
                 recorded,
-                "{}",
+                canonical(conflict.model_dump(mode="json")) if conflict is not None else "{}",
             ),
         ).rowcount
         == 1
@@ -201,27 +213,49 @@ def _monitor(db, now: datetime) -> None:
             team=request["team"],
             role="approver",
         )
-        if bundle.conditions.conflictThreshold is not None and now < activated + timedelta(
-            seconds=bundle.conditions.activeTtlSeconds
+        # A logout must not cancel compensation. A removed reviewer or target, however,
+        # cannot grant the monitor access to new source documents.
+        if (
+            bundle.conditions.conflictThreshold is not None
+            and now < activated + timedelta(seconds=bundle.conditions.activeTtlSeconds)
+            and _active_approver_generation(db, request, actor.user_id) == bundle.accountGeneration
+            and current_target(db, actor, spec, now, effective_at=now) is not None
         ):
             clocks = Clocks(effectiveAt=now, knownAsOf=now)
-            analysis = analysis_for(
-                actor, spec, spec.claimKeys[0], clocks, _policy_evidence(db, actor, spec, now)
-            )
+            try:
+                evidence = _policy_evidence(db, actor, spec, now)
+            except ValidationError:
+                # No valid observation for this check. Other executions and the
+                # delegated time limits must still be evaluated in this tick.
+                evidence = ()
+            analysis = analysis_for(actor, spec, spec.claimKeys[0], clocks, evidence)
             if analysis.state in ("CONFLICT", "SUPPORTED"):
                 signature = digest(
                     sorted((item.evidence_id, item.checksum) for item in analysis.citations)
                 )
                 # Preserve existing conflict IDs. Unchanged evidence counts only once.
+                conflict = None
                 if analysis.state == "SUPPORTED":
                     signature = f"supported:{signature}"
+                else:
+                    conflict = ConflictCitations(
+                        reasonCode="PRECEDENCE_CYCLE"
+                        if analysis.reason == CYCLIC_PRECEDENCE
+                        else "CONTRADICTORY_ACTIONS",
+                        pins=[citation_pin(item) for item in analysis.citations],
+                    )
                 record_observation(
-                    db, execution_id, Observation("eie", signature, analysis.state, now, now)
+                    db,
+                    execution_id,
+                    Observation("eie", signature, analysis.state, now, now),
+                    conflict=conflict,
                 )
-        trigger = observation_summary(db, execution_id, bundle.conditions, activated, now)
+        trigger = observation_summary(
+            db, execution_id, bundle.conditions, activated, now, include_conflict_evidence=True
+        )
         if trigger["reason"] is None:
             continue
-        db.execute(
+        scheduled = db.execute(
             "INSERT INTO outbox_v2(execution_id,kind,operation_key,input_digest,status,lease_generation,"
             "next_attempt_at,trigger_json) VALUES(?,'ROLLBACK',?,?,'PENDING',0,?,?) "
             "ON CONFLICT(execution_id,kind) DO NOTHING",
@@ -233,6 +267,16 @@ def _monitor(db, now: datetime) -> None:
                 canonical(trigger),
             ),
         )
+        if scheduled.rowcount:
+            append_execution_event(
+                db,
+                execution_id,
+                "worker",
+                "ROLLBACK_DECIDED",
+                now,
+                now,
+                decision_binding(execution_id, bundle.conditions, activated, trigger),
+            )
         _state(db, execution_id, "ROLLBACK_PENDING", trigger["reason"])
 
 
@@ -251,11 +295,18 @@ def _write_effect(db, lease: Lease, job, now: datetime) -> None:
     _ensure(
         bundle.operationId == spec.operationId
         and bundle.targetRef == spec.targetRef
-        and bundle.after == spec.params.model_dump(),
+        and bundle.assetId == spec.assetId
+        and canonical(bundle.after) == canonical(spec.params.model_dump()),
         "APPROVAL_MISMATCH",
     )
+    try:
+        trigger = json.loads(job["trigger_json"])
+    except (TypeError, ValueError) as exc:
+        raise CopilotError(409, "ACTION_BINDING_MISMATCH", "Invalid operation trigger") from exc
+    _ensure(isinstance(trigger, dict) and bool(trigger.get("reason")), "ACTION_BINDING_MISMATCH")
     apply_row = None
     if lease.kind == "APPLY":
+        _ensure("conflictEvidence" not in trigger, "ACTION_BINDING_MISMATCH")
         identity = auth.session_identity_by_reference(db, execution["session_ref"])
         _ensure(
             identity
@@ -279,6 +330,17 @@ def _write_effect(db, lease: Lease, job, now: datetime) -> None:
         apply_row = _effect_row(db, lease.execution_id, "APPLY")
         _ensure(apply_row is not None, "APPLICATION_PROOF_MISSING")
         applied = receipts.verify_operation_receipt(db, apply_row, execution)
+        _ensure(
+            matches_conflict_observation(
+                db,
+                lease.execution_id,
+                bundle.conditions,
+                datetime.fromisoformat(applied["occurredAt"]),
+                now,
+                trigger,
+            ),
+            "ACTION_BINDING_MISMATCH",
+        )
         actor = Actor(
             user_id=bundle.approverRef,
             tenant=request["tenant"],
@@ -288,7 +350,7 @@ def _write_effect(db, lease: Lease, job, now: datetime) -> None:
         actor_ref, previous = "system:local-rollback", applied["resultingRevision"]
         before, after = bundle.after, bundle.before
         _ensure(
-            spec.kind != "PERMISSION" or after.get("allowed") is not True,
+            spec.kind != "PERMISSION" or after.get("allowed") is False,
             "PERMISSION_REGRANT_BLOCKED",
         )
         pins = {pin["pinId"]: pin for pin in applied["evidenceRefs"]}
@@ -309,7 +371,9 @@ def _write_effect(db, lease: Lease, job, now: datetime) -> None:
     )
     target = current_target(db, actor, spec, now, effective_at=now)
     _ensure(
-        target is not None and target.revision == previous and target.value == before,
+        target is not None
+        and target.revision == previous
+        and canonical(target.value) == canonical(before),
         "TARGET_DRIFT",
     )
     approved_revision = db.execute(
@@ -341,7 +405,7 @@ def _write_effect(db, lease: Lease, job, now: datetime) -> None:
         targetRef=target.ref,
         previousRevision=previous,
         resultingRevision=previous + 1,
-        trigger=json.loads(job["trigger_json"]),
+        trigger=trigger,
         evidenceRefs=list(pins.values()),
         appliedReceiptId=apply_row["id"] if apply_row else None,
         before=before,
@@ -443,12 +507,14 @@ def _render_one(path: Path) -> int:
         except CopilotError:
             return 0
         db.execute(
-            "UPDATE receipt_reports_v2 SET status=?,pdf_bytes=?,pdf_digest=?,error=?,attempts=attempts+1 "
+            "UPDATE receipt_reports_v2 SET status=?,pdf_bytes=?,pdf_digest=?,binding_digest=?,"
+            "error=?,attempts=attempts+1 "
             "WHERE receipt_id=? AND status!='READY'",
             (
                 status,
                 pdf,
                 checksum,
+                receipts.report_binding(payload, checksum) if checksum is not None else None,
                 None if status == "READY" else "REPORT_RENDER_FAILED",
                 row["id"],
             ),

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import dataclass
 from datetime import datetime
 from uuid import uuid4
 
@@ -11,6 +12,7 @@ from fastapi import Depends, Request, Response
 from pydantic import Field
 
 from .. import auth
+from ..eie import authorized, effective_at
 from ..evidence_store import authorized_evidence
 from ..schema import Actor
 from .api import IdempotencyKey
@@ -23,7 +25,7 @@ from .store import (
     request_spec,
     workspace_identity,
 )
-from .types import CopilotError, DryRunResult, Input, canonical, digest, utc_text
+from .types import ChangeSpec, CopilotError, DryRunResult, Input, canonical, digest, utc_text
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS executions_v2 (
@@ -57,7 +59,7 @@ CREATE INDEX IF NOT EXISTS execution_events_v2_clock
 CREATE TABLE IF NOT EXISTS receipt_reports_v2 (
     receipt_id TEXT PRIMARY KEY REFERENCES operation_receipts_v2(id), pdf_bytes BLOB,
     pdf_digest TEXT, status TEXT NOT NULL, error TEXT, created_at TEXT NOT NULL,
-    attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts>=0)
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts>=0), binding_digest TEXT
 );
 """
 
@@ -73,6 +75,8 @@ def initialize_execution(db) -> None:
     columns = {row[1] for row in db.execute("PRAGMA table_info(receipt_reports_v2)")}
     if "attempts" not in columns:
         db.execute("ALTER TABLE receipt_reports_v2 ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+    if "binding_digest" not in columns:
+        db.execute("ALTER TABLE receipt_reports_v2 ADD COLUMN binding_digest TEXT")
 
 
 def execution_by_id(db, execution_id: str):
@@ -242,7 +246,45 @@ def _not_found() -> CopilotError:
     return CopilotError(404, "NOT_FOUND", "Execution or receipt not found")
 
 
-def _visible_approval_pins(db, actor: Actor, request, approval):
+@dataclass(frozen=True)
+class _ReceiptScope:
+    actor: Actor
+    spec: ChangeSpec
+    approved_pins: dict[str, dict]
+
+
+def _visible_sources(db, actor, spec, pins, cutoff: datetime, observed_at: datetime | None = None):
+    # Authorize in SQL using the current reader before looking up any source content.
+    sources = {}
+    for pin in pins:
+        try:
+            matches = authorized_evidence(
+                "", actor, spec.assetId, cutoff, connection=db, evidence_id=pin["evidenceId"]
+            )
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise _not_found() from exc
+        item = matches[0] if len(matches) == 1 else None
+        if (
+            item is None
+            or item.evidence_id != pin["evidenceId"]
+            or not authorized(item, actor)
+            or item.asset_id != spec.assetId
+            or item.claim_key not in spec.claimKeys
+            or item.authority != "approved_sop"
+            or item.recorded_at > cutoff
+            or (observed_at is not None and not effective_at(item, observed_at))
+            or item.source_id != pin["sourceId"]
+            or item.source_version != pin["sourceVersion"]
+            or item.locator != pin["locator"]
+            or item.checksum != pin["checksum"]
+            or hashlib.sha256(item.text.encode("utf-8")).hexdigest() != item.checksum
+        ):
+            raise _not_found()
+        sources[pin["pinId"]] = {**pin, "text": item.text}
+    return sources
+
+
+def _receipt_scope(db, actor: Actor, request, approval):
     stored = load_dry_run(db, request["id"], approval["simulation_id"])
     if stored is None:
         raise _not_found()
@@ -266,29 +308,22 @@ def _visible_approval_pins(db, actor: Actor, request, approval):
         for pin in finding.pins
     }
     spec = request_spec(request)
-    available = {
-        item.evidence_id: item
-        for item in authorized_evidence(
-            "",
-            actor,
-            spec.assetId,
-            result.clocks.knownAsOf,
-            connection=db,
-        )
-    }
-    for pin in pins.values():
-        item = available.get(pin["evidenceId"])
-        if (
-            item is None
-            or actor.role not in item.readable_roles
-            or item.source_id != pin["sourceId"]
-            or item.source_version != pin["sourceVersion"]
-            or item.locator != pin["locator"]
-            or item.checksum != pin["checksum"]
-            or hashlib.sha256(item.text.encode("utf-8")).hexdigest() != item.checksum
-        ):
-            raise _not_found()
-    return pins
+    _visible_sources(db, actor, spec, pins.values(), result.clocks.knownAsOf)
+    return _ReceiptScope(actor, spec, pins)
+
+
+def _conflict_sources(db, scope: _ReceiptScope, payload: dict) -> dict:
+    evidence = payload["trigger"].get("conflictEvidence")
+    if evidence is None:
+        return {}
+    return _visible_sources(
+        db,
+        scope.actor,
+        scope.spec,
+        evidence["pins"],
+        datetime.fromisoformat(evidence["recordedAt"]),
+        datetime.fromisoformat(evidence["occurredAt"]),
+    )
 
 
 def scoped_execution(context, db, actor, execution_id):
@@ -300,24 +335,24 @@ def scoped_execution(context, db, actor, execution_id):
         approval = approval_by_id(db, request["id"], execution["approval_id"])
         if approval is None:
             raise _not_found()
-        pins = _visible_approval_pins(db, actor, request, approval)
+        scope = _receipt_scope(db, actor, request, approval)
     except CopilotError as exc:
         if exc.status != 404:
             raise
         raise _not_found() from exc
-    return execution, approval, pins
+    return execution, approval, scope
 
 
-def _verify_visible_receipt(db, row, execution, pins):
+def _verify_visible_receipt(db, row, execution, scope: _ReceiptScope):
     from .receipts import verify_operation_receipt
 
     payload = verify_operation_receipt(db, row, execution)
-    if any(pins.get(pin["pinId"]) != pin for pin in payload["evidenceRefs"]):
+    if any(scope.approved_pins.get(pin["pinId"]) != pin for pin in payload["evidenceRefs"]):
         raise CopilotError(409, "RECEIPT_UNVERIFIED", "The receipt contains mismatched evidence")
     return payload
 
 
-def _execution_response(db, execution, approval, pins, now: datetime):
+def _execution_response(db, execution, approval, scope: _ReceiptScope, now: datetime):
     from .canary import observation_summary
     from .receipts import receipt_report
 
@@ -330,21 +365,31 @@ def _execution_response(db, execution, approval, pins, now: datetime):
         (execution["id"],),
     ):
         try:
-            verified[row["kind"]] = _verify_visible_receipt(db, row, execution, pins)
+            payload = _verify_visible_receipt(db, row, execution, scope)
         except CopilotError:
+            continue
+        verified[row["kind"]] = payload
+        try:
+            _conflict_sources(db, scope, payload)
+        except CopilotError as exc:
+            if exc.status != 404:
+                raise
+            # The effect is verified even when this reader may no longer see the cited rule.
+            # Withhold the entire download and the new pins, retaining the existing summary.
+            payload["trigger"].pop("conflictEvidence", None)
             continue
         status = row["report_status"] or "PENDING"
         if status == "BLOCKED":
             status = "FAILED"
         if status == "READY":
             try:
-                if receipt_report(db, row["id"]) is None:
+                if receipt_report(db, payload) is None:
                     status = "FAILED"
             except CopilotError:
                 status = "FAILED"
         receipts.append({"id": row["id"], "kind": row["kind"], "reportStatus": status})
     state, reason = execution["state"], execution["reason"]
-    verified_kinds = {receipt["kind"] for receipt in receipts}
+    verified_kinds = set(verified)
     if state == "ROLLED_BACK" and "ROLLBACK" not in verified_kinds:
         state, reason = "ROLLBACK_UNKNOWN", "RECEIPT_UNAVAILABLE"
     if (
@@ -379,6 +424,8 @@ def _execution_response(db, execution, approval, pins, now: datetime):
         "revision": execution["revision"],
         "createdAt": execution["created_at"],
         "activatedAt": activated_at,
+        # TTL is a trigger, never proof of a completed effect.
+        "rolledBackAt": verified["ROLLBACK"]["occurredAt"] if state == "ROLLED_BACK" else None,
         "reason": reason,
         "conditions": conditions,
         "observation": observation,
@@ -430,28 +477,47 @@ def mount_execution(router, context):
                 execution = enqueue_execution(
                     context, db, current, session, request, approval, context.now()
                 )
-            execution, approval, pins = scoped_execution(context, db, current, execution["id"])
+            execution, approval, scope = scoped_execution(context, db, current, execution["id"])
             if existing_id is None:
                 record_idempotency(
                     db, current, "START", request_id, idempotency_key, input_digest, execution["id"]
                 )
-            return _execution_response(db, execution, approval, pins, context.now())
+            return _execution_response(db, execution, approval, scope, context.now())
 
     @router.get("/executions/{execution_id}")
     def execution_detail(execution_id: str, http: Request, actor: Actor = Depends(principal)):
         with context.read(http, actor) as (db, current):
-            execution, approval, pins = scoped_execution(context, db, current, execution_id)
-            return _execution_response(db, execution, approval, pins, context.now())
+            execution, approval, scope = scoped_execution(context, db, current, execution_id)
+            return _execution_response(db, execution, approval, scope, context.now())
 
     def verified_receipt(db, current, execution_id, receipt_id):
-        execution, _, pins = scoped_execution(context, db, current, execution_id)
+        execution, _, scope = scoped_execution(context, db, current, execution_id)
         row = db.execute(
             "SELECT * FROM operation_receipts_v2 WHERE execution_id=? AND id=?",
             (execution_id, receipt_id),
         ).fetchone()
         if row is None:
             raise _not_found()
-        return _verify_visible_receipt(db, row, execution, pins)
+        payload = _verify_visible_receipt(db, row, execution, scope)
+        return payload, _conflict_sources(db, scope, payload)
+
+    @router.get("/executions/{execution_id}/receipts/{receipt_id}/sources/{pin_id}")
+    def conflict_source(
+        execution_id: str,
+        receipt_id: str,
+        pin_id: str,
+        http: Request,
+        actor: Actor = Depends(principal),
+    ):
+        with context.read(http, actor) as (db, current):
+            _, sources = verified_receipt(db, current, execution_id, receipt_id)
+            if pin_id not in sources:
+                raise _not_found()
+            return Response(
+                canonical(sources[pin_id]),
+                media_type="application/json",
+                headers={"Cache-Control": "no-store"},
+            )
 
     @router.get("/executions/{execution_id}/receipts/{receipt_id}")
     def json_receipt(
@@ -460,7 +526,8 @@ def mount_execution(router, context):
         from .receipts import public_receipt
 
         with context.read(http, actor) as (db, current):
-            payload = public_receipt(verified_receipt(db, current, execution_id, receipt_id))
+            verified, _ = verified_receipt(db, current, execution_id, receipt_id)
+            payload = public_receipt(verified)
             # These are the exact bytes hashed by the PDF's JSON SHA-256 field.
             return Response(
                 canonical(payload),
@@ -475,8 +542,8 @@ def mount_execution(router, context):
         from .receipts import receipt_report
 
         with context.read(http, actor) as (db, current):
-            verified_receipt(db, current, execution_id, receipt_id)
-            report = receipt_report(db, receipt_id)
+            payload, _ = verified_receipt(db, current, execution_id, receipt_id)
+            report = receipt_report(db, payload)
             if report is None:
                 raise CopilotError(409, "REPORT_NOT_READY", "The receipt PDF is not ready")
             pdf, checksum = report
