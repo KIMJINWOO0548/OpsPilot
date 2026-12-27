@@ -7,6 +7,7 @@ from pydantic import BaseModel
 
 from ..eie import CYCLIC_PRECEDENCE
 from ..schema import Analysis, Evidence
+from .impact import is_no_change
 from .policy_trace import citation_pin, cycle_members
 from .types import POLICY_VERSION, DryRunResult, SourcePin
 
@@ -50,6 +51,7 @@ def assess_risk(
     policy: ReviewPolicy = ReviewPolicy(),
     *,
     critical_asset: bool = False,
+    critical_dependency: bool = False,
     blockers: tuple[str, ...] = (),
     current_evidence: tuple[Evidence, ...] = (),
 ) -> RiskAssessment:
@@ -83,6 +85,8 @@ def assess_risk(
         for item in impact.scenarioFindings
     ):
         reasons["SIMULATED_POLICY_CONFLICT"] = "가상 변경이 필수 모의 정책 조건과 충돌합니다."
+    if is_no_change(impact):
+        reasons["NO_CHANGE"] = "요청 값이 기존 값과 같습니다. 변경할 값을 다시 확인하세요."
     hard_hold = bool(reasons)
 
     counts = {count.unit: count.value or 0 for count in impact.counts}
@@ -97,6 +101,8 @@ def assess_risk(
     )
     if critical_asset:
         reasons["CRITICAL_ASSET"] = "중요 자산에 대한 변경입니다."
+    if critical_dependency:
+        reasons["CRITICAL_DEPENDENCY"] = "영향 경로에 중요 의존 대상이 포함됩니다."
     if expands_permission:
         reasons["PERMISSION_EXPANSION"] = "모의 역할에 새 읽기 권한을 부여하는 변경입니다."
     if largest_count >= policy.high_impact_count:
@@ -107,6 +113,7 @@ def assess_risk(
     high = (
         hard_hold
         or critical_asset
+        or critical_dependency
         or expands_permission
         or largest_count >= policy.high_impact_count
     )

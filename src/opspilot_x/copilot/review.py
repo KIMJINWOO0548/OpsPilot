@@ -13,10 +13,23 @@ from pydantic import Field, model_validator
 from .. import auth
 from ..schema import Actor, Analysis
 from .api import IdempotencyKey
-from .impact import ImpactSnapshot, analysis_for, load_impact_snapshot
+from .impact import (
+    ImpactSnapshot,
+    ImpactTraceNode,
+    analysis_for,
+    impact_trace,
+    load_impact_snapshot,
+)
 from .policy_trace import PolicyTrace, policy_point
+from .review_recovery import has_execution, reopen_action
 from .risk import RiskAssessment, assess_risk
-from .store import idempotent_result, record_idempotency, request_clocks, request_spec
+from .store import (
+    idempotent_result,
+    record_idempotency,
+    request_clocks,
+    request_spec,
+    workspace_identity,
+)
 from .types import (
     POLICY_VERSION,
     ChangeSpec,
@@ -38,7 +51,7 @@ CREATE TABLE IF NOT EXISTS review_attestations_v2 (
     request_id TEXT NOT NULL REFERENCES change_requests_v2(id), review_version INTEGER NOT NULL,
     definition_id TEXT NOT NULL, item_id TEXT NOT NULL, approver_ref TEXT NOT NULL,
     session_ref TEXT NOT NULL, account_generation INTEGER NOT NULL, simulation_digest TEXT NOT NULL,
-    policy_version TEXT NOT NULL, attested_at TEXT NOT NULL,
+    policy_version TEXT NOT NULL, attested_at TEXT NOT NULL, conditions_json TEXT,
     PRIMARY KEY (request_id,review_version,definition_id,item_id,approver_ref)
 );
 CREATE TABLE IF NOT EXISTS approvals_v2 (
@@ -58,6 +71,7 @@ CREATE TABLE IF NOT EXISTS review_events_v2 (
     occurred_at TEXT NOT NULL, detail_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS review_events_v2_request ON review_events_v2(request_id,occurred_at,id);
+CREATE INDEX IF NOT EXISTS review_events_v2_version ON review_events_v2(request_id,review_version);
 """
 
 
@@ -90,6 +104,13 @@ class ReviewBinding(Input):
 class AttestCommand(ReviewBinding):
     checklistDefinitionId: Literal["high-risk-v1"]
     itemId: Literal["impact-scope", "policy-evidence", "rollback-bounds"]
+    conditions: Conditions | None = None
+
+    @model_validator(mode="after")
+    def only_rollback_has_conditions(self):
+        if self.itemId != "rollback-bounds" and self.conditions is not None:
+            raise ValueError("Conditions apply only to rollback confirmation")
+        return self
 
 
 class ReviewCommand(ReviewBinding):
@@ -107,6 +128,12 @@ class ReviewCommand(ReviewBinding):
 
 
 class ChangeReviewCommand(ReviewBinding):
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+class RestartReviewCommand(Input):
+    requestRevision: int = Field(ge=1, strict=True)
+    reviewVersion: int = Field(ge=1, strict=True)
     reason: str = Field(min_length=1, max_length=1000)
 
 
@@ -147,6 +174,7 @@ class ReviewContext:
     analysis: Analysis
     signature: str
     blockers: tuple[str, ...]
+    impact_trace: list[ImpactTraceNode] | None
 
     def policy_trace(self, spec: ChangeSpec) -> PolicyTrace:
         # Isolate what changed through later discovery, then through business time.
@@ -165,6 +193,12 @@ class ReviewContext:
 
 def initialize_review(db) -> None:
     db.executescript(_SCHEMA)
+    # Leave old confirmations unbound. A reader cannot infer what was checked.
+    if not any(
+        row[1] == "conditions_json"
+        for row in db.execute("PRAGMA table_info(review_attestations_v2)")
+    ):
+        db.execute("ALTER TABLE review_attestations_v2 ADD COLUMN conditions_json TEXT")
 
 
 def _signature(analysis: Analysis) -> str:
@@ -200,16 +234,20 @@ def inspect_review(
         blockers.append("SIMULATION_EXPIRED")
     if signature != _signature(previous):
         blockers.append("CURRENT_EVIDENCE_CHANGED")
-    if (
-        current.target.revision != historical.target.revision
-        or current.target.value != historical.target.value
-    ):
+    if current.target.revision != historical.target.revision or canonical(
+        current.target.value
+    ) != canonical(historical.target.value):
         blockers.append("TARGET_CHANGED")
     if current.topology_digest != historical.topology_digest:
         blockers.append("DEPENDENCIES_CHANGED")
     if current.history != historical.history:
         blockers.append("EXECUTION_HISTORY_CHANGED")
-    if current.truncated or historical.truncated:
+    paths = impact_trace(historical, result, context.limits)
+    if (
+        current.truncated
+        or historical.truncated
+        or (paths is None and result.coverage == "COMPLETE")
+    ):
         blockers.append("INCOMPLETE_IMPACT")
     if result.policyVersion != POLICY_VERSION:
         blockers.append("POLICY_CHANGED")
@@ -217,10 +255,13 @@ def inspect_review(
         result,
         analysis,
         critical_asset=current.target.critical,
+        critical_dependency=any(node.critical and node.depth > 0 for node in paths or ()),
         blockers=tuple(blockers),
         current_evidence=current.evidence,
     )
-    return ReviewContext(risk, historical, current, previous, analysis, signature, tuple(blockers))
+    return ReviewContext(
+        risk, historical, current, previous, analysis, signature, tuple(blockers), paths
+    )
 
 
 def approval_by_id(db, request_id: str, approval_id: str):
@@ -279,16 +320,24 @@ def _active_approver_generation(db, request, user_id):
     return row[0] if row else None
 
 
-def _reviewer(db, request, actor, *, allow_unassigned=False):
+def reviewer_generation(db, request, actor: Actor) -> int | None:
+    """Resolve a current independent reviewer, including an assignment's account generation."""
+    assignee = request["assignee"]
+    if not eligible_reviewer(request, actor) or (
+        assignee is not None and assignee != actor.user_id
+    ):
+        return None
+    generation = _active_approver_generation(db, request, actor.user_id)
+    if assignee is not None and request["assignee_generation"] != generation:
+        return None
+    return generation
+
+
+def _reviewer(db, request, actor):
     if not eligible_reviewer(request, actor):
         raise CopilotError(403, "INDEPENDENT_REVIEW_REQUIRED", "Independent team approver required")
-    assignee = request["assignee"]
-    generation = _active_approver_generation(db, request, actor.user_id)
-    if generation is None or (
-        assignee is not None
-        and not allow_unassigned
-        and (assignee != actor.user_id or request["assignee_generation"] != generation)
-    ):
+    generation = reviewer_generation(db, request, actor)
+    if generation is None:
         raise CopilotError(403, "ASSIGNED_REVIEW_REQUIRED", "Current assigned approver required")
     return generation
 
@@ -321,8 +370,8 @@ def guard_current_approval(
         or target.ref != bundle.targetRef
         or target.asset_id != bundle.assetId
         or target.operation_id != bundle.operationId
-        or target.value != bundle.before
-        or spec.params.model_dump() != bundle.after
+        or canonical(target.value) != canonical(bundle.before)
+        or canonical(spec.params.model_dump()) != canonical(bundle.after)
         or view.signature != bundle.evidenceSignature
     ):
         raise CopilotError(409, "APPROVAL_STALE", "Current evidence or target changed")
@@ -331,28 +380,39 @@ def guard_current_approval(
 
 def _attested(
     db, request, session: auth.SessionIdentity | None, result: DryRunResult | None, now: datetime
-) -> set[str]:
+) -> dict[str, Conditions | None]:
     if session is None or result is None:
-        return set()
-    return {
-        row[0]
-        for row in db.execute(
-            "SELECT item_id FROM review_attestations_v2 WHERE request_id=? AND review_version=? "
-            "AND definition_id=? AND approver_ref=? AND session_ref=? AND account_generation=? "
-            "AND simulation_digest=? AND policy_version=? AND attested_at<=?",
-            (
-                request["id"],
-                request["review_version"],
-                CHECKLIST_ID,
-                session.actor.user_id,
-                session.reference,
-                session.account_generation,
-                result.simulationDigest,
-                POLICY_VERSION,
-                utc_text(now),
-            ),
-        )
-    }
+        return {}
+    checked = {}
+    for item, raw in db.execute(
+        "SELECT item_id,conditions_json FROM review_attestations_v2 WHERE request_id=? AND review_version=? "
+        "AND definition_id=? AND approver_ref=? AND session_ref=? AND account_generation=? "
+        "AND simulation_digest=? AND policy_version=? AND attested_at<=?",
+        (
+            request["id"],
+            request["review_version"],
+            CHECKLIST_ID,
+            session.actor.user_id,
+            session.reference,
+            session.account_generation,
+            result.simulationDigest,
+            POLICY_VERSION,
+            utc_text(now),
+        ),
+    ):
+        if item == "rollback-bounds":
+            if not isinstance(raw, str):
+                continue
+            try:
+                conditions = Conditions.model_validate_json(raw)
+            except ValueError:
+                continue
+            # Partial/legacy records must not inherit defaults during a read.
+            if raw == canonical(conditions.model_dump()):
+                checked[item] = conditions
+        elif item in CHECKLIST_ITEMS and raw is None:
+            checked[item] = None
+    return checked
 
 
 def _approval_view(row):
@@ -376,6 +436,8 @@ def _approval_view(row):
 
 
 def review_detail(context, db, actor, request, detail, now: datetime, http=None):
+    from .review_history import review_history
+
     result = detail["dryRun"]
     approval = active_approval(db, request["id"])
     actions = list(detail["allowedActions"])
@@ -383,9 +445,13 @@ def review_detail(context, db, actor, request, detail, now: datetime, http=None)
     confirmed = _attested(db, request, session, result, now)
     risk = None
     trace = None
+    view = None
     state = request["state"]
     execution_id = None
     may_change = True
+    if context.phase == 2 and has_execution(db, request):
+        may_change = False
+        detail["reasonCodes"] = [*detail["reasonCodes"], "EXECUTION_REVIEW_REQUIRED"]
     if context.phase == 3:
         from .execution import (
             can_change_before_effect,
@@ -398,10 +464,13 @@ def review_detail(context, db, actor, request, detail, now: datetime, http=None)
             execution = execution_for_approval(db, approval["id"])
             may_change = can_change_before_effect(db, execution)
         else:
+            # A canceled, never-applied job belongs to its revoked approval. It
+            # must not replace the next assignee's review panel with a past run.
             execution = db.execute(
                 "SELECT id FROM executions_v2 WHERE request_id=? "
+                "AND (state<>'CANCELED' OR ?='CANCELED') "
                 "ORDER BY created_at DESC,id DESC LIMIT 1",
-                (request["id"],),
+                (request["id"], state),
             ).fetchone()
         if execution:
             try:
@@ -416,24 +485,29 @@ def review_detail(context, db, actor, request, detail, now: datetime, http=None)
             risk = view.risk
         except CopilotError:
             risk = None
-    if result is not None and eligible_reviewer(request, actor):
-        generation = _active_approver_generation(db, request, actor.user_id)
-        assigned = request["assignee"] is None or (
-            request["assignee"] == actor.user_id and request["assignee_generation"] == generation
-        )
-        if state in ("REVIEW_PENDING", "APPROVED") and generation is not None and may_change:
+    if eligible_reviewer(request, actor):
+        assigned = reviewer_generation(db, request, actor) is not None
+        if (
+            result is not None
+            and state in ("REVIEW_PENDING", "APPROVED")
+            and assigned
+            and may_change
+        ):
             actions.append("HANDOVER")
         if state in ("REJECTED", "DEFERRED") and assigned:
-            actions.append("REOPEN")
-        if assigned and state == "REVIEW_PENDING":
+            available = reopen_action(db, actor, request, result, now, context.limits)
+            if available:
+                actions.append(available)
+        if result is not None and assigned and state == "REVIEW_PENDING" and may_change:
             actions.extend(("REJECT", "DEFER"))
             if risk is not None and risk.recommendation in APPROVAL_ACTIONS:
-                if risk.riskLevel == "High" and not set(CHECKLIST_ITEMS) <= confirmed:
+                if risk.riskLevel == "High" and not set(CHECKLIST_ITEMS) <= confirmed.keys():
                     actions.append("CHECKLIST")
                 else:
                     actions.append(risk.recommendation)
         if (
             context.phase == 3
+            and result is not None
             and approval is not None
             and approval["approver_ref"] == actor.user_id
             and session is not None
@@ -458,12 +532,15 @@ def review_detail(context, db, actor, request, detail, now: datetime, http=None)
     detail.update(
         riskAssessment=risk,
         policyTrace=trace,
+        impactTrace=view.impact_trace if view is not None else None,
+        reviewHistory=review_history(db, actor, request, result, view.current if view else None),
         checklist={
             "definitionId": CHECKLIST_ID,
             "items": [{"id": item, "confirmed": item in confirmed} for item in CHECKLIST_ITEMS],
+            "confirmedConditions": confirmed.get("rollback-bounds"),
         },
         approval=_approval_view(approval) if result is not None else None,
-        assigneeRef=request["assignee"],
+        assigneeRef=request["assignee"] if result is not None else None,
         allowedActions=actions,
     )
     if context.phase == 3:
@@ -471,7 +548,7 @@ def review_detail(context, db, actor, request, detail, now: datetime, http=None)
     detail["reviewGate"] = risk.reviewGate if risk else "HOLD"
     if (
         risk is not None
-        and set(CHECKLIST_ITEMS) <= confirmed
+        and set(CHECKLIST_ITEMS) <= confirmed.keys()
         and risk.reviewGate == "CHECKLIST_REQUIRED"
     ):
         detail["reviewGate"] = "READY"
@@ -500,6 +577,29 @@ def _require_binding(context, db, actor, request, command) -> DryRunResult:
             409, "REVIEW_REFRESH_REQUIRED", "Recalculate impact for the current scope"
         )
     return result
+
+
+def _decision_scope(context, db, actor, request, result, now, current=None):
+    from .review_history import review_scope
+
+    if current is None:
+        try:
+            current = load_impact_snapshot(
+                db,
+                actor,
+                request_spec(request),
+                Clocks(effectiveAt=now, knownAsOf=now),
+                context.limits,
+            )
+        except CopilotError:
+            # A missing current target must not prevent withdrawal. Never reveal its notes.
+            pass
+    return {
+        "workspaceId": workspace_identity(db),
+        "simulationId": result.simulationId,
+        "simulationDigest": result.simulationDigest,
+        "reviewScope": review_scope(current) if current and not current.truncated else None,
+    }
 
 
 def _event(db, request, version, actor, kind, now, detail):
@@ -541,13 +641,19 @@ def attest_review(context, db, actor, request, command, now, session):
         raise CopilotError(
             409, "CHECKLIST_NOT_AVAILABLE", "The checklist cannot release this review"
         )
-    if command.itemId not in _attested(db, request, session, result, now):
+    # The simulation digest already binds the target, diff and authorization scope.
+    # Legacy clients can confirm only the documented default rollback conditions.
+    bounds = (command.conditions or Conditions()) if command.itemId == "rollback-bounds" else None
+    checked = _attested(db, request, session, result, now)
+    if command.itemId not in checked or checked[command.itemId] != bounds:
         db.execute(
-            "INSERT INTO review_attestations_v2 VALUES(?,?,?,?,?,?,?,?,?,?) "
+            "INSERT INTO review_attestations_v2(request_id,review_version,definition_id,item_id,"
+            "approver_ref,session_ref,account_generation,simulation_digest,policy_version,"
+            "attested_at,conditions_json) VALUES(?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(request_id,review_version,definition_id,item_id,approver_ref) DO UPDATE SET "
             "session_ref=excluded.session_ref,account_generation=excluded.account_generation,"
             "simulation_digest=excluded.simulation_digest,policy_version=excluded.policy_version,"
-            "attested_at=excluded.attested_at",
+            "attested_at=excluded.attested_at,conditions_json=excluded.conditions_json",
             (
                 request["id"],
                 request["review_version"],
@@ -559,6 +665,7 @@ def attest_review(context, db, actor, request, command, now, session):
                 result.simulationDigest,
                 POLICY_VERSION,
                 utc_text(now),
+                canonical(bounds.model_dump()) if bounds is not None else None,
             ),
         )
         _event(
@@ -574,7 +681,15 @@ def decide_review(context, db, actor, request, command, now, session):
     if command.action not in APPROVAL_ACTIONS:
         state = "REJECTED" if command.action == "REJECT" else "DEFERRED"
         version = _transition(db, request, state, actor.user_id, generation)
-        _event(db, request, version, actor, command.action, now, {"reason": command.reason})
+        _event(
+            db,
+            request,
+            version,
+            actor,
+            command.action,
+            now,
+            {**_decision_scope(context, db, actor, request, result, now), "reason": command.reason},
+        )
         return
     view = inspect_review(context, db, actor, request, result, now)
     if view.risk.recommendation != command.action:
@@ -582,8 +697,14 @@ def decide_review(context, db, actor, request, command, now, session):
             409, "REVIEW_GATE_BLOCKED", "The requested approval does not satisfy review policy"
         )
     confirms = _attested(db, request, session, result, now)
-    if view.risk.riskLevel == "High" and not set(CHECKLIST_ITEMS) <= confirms:
-        raise CopilotError(409, "CHECKLIST_REQUIRED", "Confirm each required high-risk check")
+    conditions = command.conditions or Conditions()
+    if view.risk.riskLevel == "High":
+        if not set(CHECKLIST_ITEMS) <= confirms.keys():
+            raise CopilotError(409, "CHECKLIST_REQUIRED", "Confirm each required high-risk check")
+        if confirms["rollback-bounds"] != conditions:
+            raise CopilotError(
+                409, "ROLLBACK_CONFIRMATION_REQUIRED", "Confirm the final rollback conditions"
+            )
     spec = request_spec(request)
     target = view.current.target
     version = _transition(db, request, "APPROVED", actor.user_id, generation)
@@ -603,7 +724,7 @@ def decide_review(context, db, actor, request, command, now, session):
         operationId=spec.operationId,
         before=target.value,
         after=spec.params.model_dump(),
-        conditions=command.conditions or Conditions(),
+        conditions=conditions,
         action=command.action,
         attestations=sorted(confirms),
         evidenceSignature=view.signature,
@@ -640,7 +761,12 @@ def decide_review(context, db, actor, request, command, now, session):
         actor,
         command.action,
         now,
-        {"approvalId": approval_id, "approvalDigest": approval_digest, "reason": command.reason},
+        {
+            **_decision_scope(context, db, actor, request, result, now, view.current),
+            "approvalId": approval_id,
+            "approvalDigest": approval_digest,
+            "reason": command.reason,
+        },
     )
 
 
@@ -649,8 +775,17 @@ def change_review(context, db, actor, request, command, now, action):
         if request["owner_user"] != actor.user_id:
             raise CopilotError(403, "OWNER_REQUIRED", "Only the request owner can cancel")
     else:
-        _reviewer(db, request, actor, allow_unassigned=action == "HANDOVER")
-    _require_binding(context, db, actor, request, command)
+        _reviewer(db, request, actor)
+    if context.phase == 2 and has_execution(db, request):
+        raise CopilotError(
+            409, "EXECUTION_REVIEW_REQUIRED", "Review the existing execution in Phase 3"
+        )
+    result = _require_binding(context, db, actor, request, command)
+    if (
+        action == "REOPEN"
+        and reopen_action(db, actor, request, result, now, context.limits) != action
+    ):
+        raise CopilotError(409, "REVIEW_STATE_CHANGED", "This decision cannot be reopened")
     allowed = ("REJECTED", "DEFERRED") if action == "REOPEN" else ("REVIEW_PENDING", "APPROVED")
     if request["state"] not in allowed:
         raise CopilotError(409, "REVIEW_STATE_CHANGED", "The requested transition is unavailable")
@@ -673,8 +808,36 @@ def change_review(context, db, actor, request, command, now, action):
     state = "CANCELED" if action == "CANCEL" else "REVIEW_PENDING"
     version = _transition(db, request, state, assign, generation)
     _event(
-        db, request, version, actor, action, now, {"reason": command.reason, "assigneeRef": assign}
+        db,
+        request,
+        version,
+        actor,
+        action,
+        now,
+        {
+            **_decision_scope(context, db, actor, request, result, now),
+            "reason": command.reason,
+            "assigneeRef": assign,
+            "approvalRevoked": approval is not None,
+        },
     )
+
+
+def restart_review(context, db, actor, request, command, now, session):
+    generation = _reviewer(db, request, actor)
+    if (
+        request["request_revision"] != command.requestRevision
+        or request["review_version"] != command.reviewVersion
+    ):
+        raise CopilotError(409, "STALE_REVIEW", "Refresh the review before restarting")
+    result = context.visible_result(db, actor, request)
+    if reopen_action(db, actor, request, result, now, context.limits) != "RESTART_REVIEW":
+        raise CopilotError(409, "REVIEW_STATE_CHANGED", "This review cannot be restarted")
+    version = _transition(db, request, "REVIEW_PENDING", actor.user_id, generation)
+    db.execute(
+        "UPDATE change_requests_v2 SET latest_simulation_id=NULL WHERE id=?", (request["id"],)
+    )
+    _event(db, request, version, actor, "RESTART_REVIEW", now, {"reason": command.reason})
 
 
 def mount_review(router, context):
@@ -770,3 +933,21 @@ def mount_review(router, context):
         actor: Actor = Depends(principal),
     ):
         return change_route(http, actor, request_id, body, idempotency_key, "REOPEN")
+
+    @router.post("/change-requests/{request_id}/restart-review")
+    def restart(
+        request_id: str,
+        body: RestartReviewCommand,
+        http: Request,
+        idempotency_key: IdempotencyKey,
+        actor: Actor = Depends(principal),
+    ):
+        return mutate(
+            http,
+            actor,
+            request_id,
+            body,
+            idempotency_key,
+            "RESTART_REVIEW",
+            lambda *args: restart_review(context, *args),
+        )

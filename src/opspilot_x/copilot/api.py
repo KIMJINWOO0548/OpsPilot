@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import ipaddress
-import json
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -22,8 +20,10 @@ from .impact import (
     compute_dry_run,
     dry_run_digest,
     dry_run_expiry,
+    is_no_change,
     load_impact_snapshot,
 )
+from .queue import QueueSearch, QueueState, list_queue, request_head
 from .store import (
     SPEC,
     VISIBLE_NODES,
@@ -169,16 +169,28 @@ class CopilotContext:
             return None
         return result
 
+    @staticmethod
+    def may_calculate(db, actor, request):
+        # request() has already checked team, ownership or role, and target visibility.
+        if request["assignee"] is None or actor.user_id == request["owner_user"]:
+            return True
+        from .review import reviewer_generation
+
+        return reviewer_generation(db, request, actor) is not None
+
     def detail(self, db, actor, request, http=None):
         result = self.visible_result(db, actor, request)
         now = self.now()
         detached = request["latest_simulation_id"] is not None and result is None
-        allowed = ["RUN_DRY_RUN"] if request["state"] == "REVIEW_PENDING" else []
+        can_run = request["state"] == "REVIEW_PENDING" and self.may_calculate(db, actor, request)
+        allowed = ["RUN_DRY_RUN"] if can_run else []
         reasons = (
             ["REVIEW_REFRESH_REQUIRED"] if detached else list(result.reasonCodes) if result else []
         )
         if result and now >= result.validUntil:
             reasons.append("SIMULATION_EXPIRED")
+        if result and is_no_change(result):
+            reasons = [*reasons, "NO_CHANGE"]
         detail = {
             **request_head(request),
             "requesterRef": request["owner_user"],
@@ -191,7 +203,7 @@ class CopilotContext:
             "reviewGate": "PENDING_REVIEW"
             if result
             and result.coverage == "COMPLETE"
-            and not {"EIE_REVIEW_REQUIRED", "SIMULATION_EXPIRED"}.intersection(reasons)
+            and not {"EIE_REVIEW_REQUIRED", "SIMULATION_EXPIRED", "NO_CHANGE"}.intersection(reasons)
             else "HOLD",
             "allowedActions": allowed,
             "reasonCodes": reasons,
@@ -201,35 +213,6 @@ class CopilotContext:
 
             return review_detail(self, db, actor, request, detail, now, http)
         return detail
-
-
-def request_head(row: sqlite3.Row) -> dict:
-    return {
-        "id": row["id"],
-        "spec": request_spec(row),
-        **request_clocks(row).model_dump(mode="json"),
-        "createdAt": row["created_at"],
-        "requestRevision": row["request_revision"],
-        "reviewVersion": row["review_version"],
-        "state": row["state"],
-    }
-
-
-def decode_cursor(cursor: str | None) -> tuple[str, str]:
-    if cursor is None:
-        return "", ""
-    try:
-        pair = json.loads(base64.urlsafe_b64decode(cursor).decode("utf-8"))
-        if (
-            isinstance(pair, list)
-            and len(pair) == 2
-            and all(isinstance(item, str) and item for item in pair)
-        ):
-            datetime.fromisoformat(pair[0])
-            return pair[0], pair[1]
-    except (ValueError, TypeError):
-        pass
-    raise CopilotError(422, "INVALID_CURSOR", "Invalid changes cursor")
 
 
 def mount_copilot(
@@ -324,32 +307,19 @@ def mount_copilot(
         http: Request,
         cursor: str | None = Query(None, max_length=300),
         limit: int = Query(20, ge=1, le=50),
+        state: QueueState | None = None,
+        assignedToMe: bool = False,
         actor: Actor = Depends(principal),
     ):
-        after_time, after_id = decode_cursor(cursor)
+        options = QueueSearch(cursor=cursor, limit=limit, state=state, assignedToMe=assignedToMe)
         with context.read(http, actor) as (db, current):
-            rows = db.execute(
-                "SELECT * FROM change_requests_v2 WHERE tenant=? AND team=? "
-                "AND (owner_user=? OR ?='approver') AND (created_at,id)>(?,?) "
-                "ORDER BY created_at,id",
-                (current.tenant, current.team, current.user_id, current.role, after_time, after_id),
-            )
-            visible = []
-            for row in rows:
-                spec, clocks = request_spec(row), request_clocks(row)
-                if current_target(
-                    db, current, spec, clocks.knownAsOf, effective_at=clocks.effectiveAt
-                ):
-                    visible.append(row)
-                if len(visible) > limit:
-                    break
-            encoded = None
-            if len(visible) > limit:
-                boundary = visible[limit - 1]
-                encoded = base64.urlsafe_b64encode(
-                    json.dumps([boundary["created_at"], boundary["id"]]).encode(),
-                ).decode()
-            return {"items": [request_head(row) for row in visible[:limit]], "nextCursor": encoded}
+            return list_queue(db, current, options)
+
+    @router.post("/change-requests/search")
+    def search_changes(body: QueueSearch, http: Request, actor: Actor = Depends(principal)):
+        # Search text stays in the body, away from access logs and URLs.
+        with context.read(http, actor) as (db, current):
+            return list_queue(db, current, body)
 
     @router.get("/change-requests/{request_id}")
     def get_change(request_id: str, http: Request, actor: Actor = Depends(principal)):
@@ -366,7 +336,11 @@ def mount_copilot(
     ):
         input_digest = digest(body.model_dump())
 
-        def prior_result(db, current, row):
+        def authorized_retry(db, current, row):
+            if not context.may_calculate(db, current, row):
+                raise CopilotError(
+                    403, "ASSIGNED_REVIEW_REQUIRED", "Request author or current assignee required"
+                )
             previous = idempotent_result(
                 db, current, "DRY_RUN", request_id, idempotency_key, input_digest
             )
@@ -381,7 +355,7 @@ def mount_copilot(
 
         with context.read(http, actor) as (db, current):
             row = context.request(db, current, request_id)
-            if previous := prior_result(db, current, row):
+            if previous := authorized_retry(db, current, row):
                 return previous
             if row["request_revision"] != body.requestRevision or row["state"] != "REVIEW_PENDING":
                 raise CopilotError(409, "STALE_REQUEST", "Refresh the change request")
@@ -397,7 +371,7 @@ def mount_copilot(
         )
         with context.write(http, actor) as (db, current):
             fresh = context.request(db, current, request_id)
-            if previous := prior_result(db, current, fresh):
+            if previous := authorized_retry(db, current, fresh):
                 return previous
             if (
                 fresh["request_revision"] != row["request_revision"]

@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from time import monotonic
 from uuid import uuid4
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from ..comparison import compare_snapshots
 from ..eie import evaluate
@@ -28,6 +28,8 @@ from .types import (
     ImpactLimits,
     ScenarioFinding,
     SourcePin,
+    Unit,
+    canonical,
     digest,
     utc_text,
 )
@@ -45,6 +47,14 @@ class ImpactSnapshot:
     topology_digest: str
     scope_digest: str
     truncated: bool
+
+
+class ImpactTraceNode(BaseModel):
+    ref: str
+    unit: Unit
+    parentRef: str | None
+    depth: int
+    critical: bool
 
 
 def _policy_evidence(db, actor, spec, known_as_of) -> tuple[Evidence, ...]:
@@ -196,22 +206,44 @@ def compare_observations(
     }
 
 
-def _affected_nodes(snapshot: ImpactSnapshot, limits: ImpactLimits, deadline: float):
+def _affected_nodes(
+    snapshot: ImpactSnapshot, limits: ImpactLimits, deadline: float
+) -> tuple[list[ImpactTraceNode], bool]:
+    """Keep the first shortest path in the ordered, ACL-filtered snapshot."""
+    nodes = {node.ref: node for node in snapshot.nodes}
+    incomplete = (
+        snapshot.truncated
+        or len(snapshot.nodes) > limits.maxNodes
+        or len(snapshot.edges) > limits.maxEdges
+        or len(nodes) != len(snapshot.nodes)
+        or nodes.get(snapshot.target.ref) != snapshot.target
+    )
     graph = defaultdict(list)
-    for source, target in snapshot.edges:
+    for source, target in sorted(snapshot.edges[: limits.maxEdges]):
+        if source not in nodes or target not in nodes:
+            incomplete = True
+            continue
         graph[source].append(target)
-    seen = {snapshot.target.ref}
-    queue = deque([(snapshot.target.ref, 0)])
+    seen = set()
+    trace = []
+    queue = deque([(snapshot.target.ref, None, 0)])
     while queue:
-        ref, depth = queue.popleft()
-        for target in graph[ref]:
-            if target in seen:
-                continue
-            if depth >= limits.maxDepth or len(seen) >= limits.maxNodes or monotonic() > deadline:
-                return seen, True
-            seen.add(target)
-            queue.append((target, depth + 1))
-    return seen, monotonic() > deadline
+        ref, parent, depth = queue.popleft()
+        if ref in seen:
+            continue
+        if depth > limits.maxDepth or len(seen) >= limits.maxNodes or monotonic() > deadline:
+            return trace, True
+        node = nodes.get(ref)
+        if node is None:
+            return trace, True
+        seen.add(ref)
+        trace.append(
+            ImpactTraceNode(
+                ref=ref, unit=node.unit, parentRef=parent, depth=depth, critical=node.critical
+            )
+        )
+        queue.extend((child, ref, depth + 1) for child in graph[ref] if child not in seen)
+    return trace, incomplete or monotonic() > deadline
 
 
 def scenario_findings(
@@ -318,6 +350,47 @@ def _impact_count(unit, count, snapshot: ImpactSnapshot, known: bool) -> ImpactC
     )
 
 
+def _impact_counts(
+    snapshot: ImpactSnapshot, trace: list[ImpactTraceNode], *, mutated: bool, known: bool
+) -> list[ImpactCount]:
+    counts = Counter(node.unit for node in trace)
+    counts.setdefault(snapshot.target.unit, 0)
+    return [
+        _impact_count(unit, counts[unit] if mutated else 0, snapshot, known)
+        for unit in sorted(counts)
+    ]
+
+
+def is_no_change(result: DryRunResult) -> bool:
+    """Require a verified difference record. JSON distinguishes false from zero."""
+    return (
+        result.coverage == "COMPLETE"
+        and bool(result.diff)
+        and all(canonical(item.before) == canonical(item.after) for item in result.diff)
+    )
+
+
+def impact_trace(
+    snapshot: ImpactSnapshot, result: DryRunResult, limits: ImpactLimits
+) -> list[ImpactTraceNode] | None:
+    """Project a visible simulation without adding fields to the saved digest."""
+    if (
+        result.coverage != "COMPLETE"
+        or result.inputSnapshot != snapshot.scope_digest
+        or result.clocks != snapshot.clocks
+        or len(result.scenarioFindings) > limits.maxScenarios
+        or len(result.diff) != 1
+        or result.diff[0].targetRef != snapshot.target.ref
+        or canonical(result.diff[0].before) != canonical(snapshot.target.value)
+    ):
+        return None
+    trace, incomplete = _affected_nodes(snapshot, limits, monotonic() + limits.maxSeconds)
+    mutated = not is_no_change(result)
+    if incomplete or result.counts != _impact_counts(snapshot, trace, mutated=mutated, known=True):
+        return None
+    return trace if mutated else []
+
+
 def compute_dry_run(
     snapshot: ImpactSnapshot,
     spec: ChangeSpec,
@@ -336,12 +409,10 @@ def compute_dry_run(
         understood = True
     except ValidationError:
         understood = False
-    affected, bounded = _affected_nodes(snapshot, limits, deadline)
+    trace, bounded = _affected_nodes(snapshot, limits, deadline)
     scenarios, scenario_bounded = scenario_findings(snapshot, spec, limits)
-    partial = snapshot.truncated or bounded or scenario_bounded or monotonic() > deadline
-    mutated = understood and before != after
-    unit_counts = Counter(node.unit for node in snapshot.nodes if mutated and node.ref in affected)
-    units = sorted({target.unit, *(node.unit for node in snapshot.nodes if node.ref in affected)})
+    partial = bounded or scenario_bounded or monotonic() > deadline
+    mutated = understood and canonical(before) != canonical(after)
     codes = []
     if not understood:
         codes.append("UNKNOWN_TARGET_VALUE")
@@ -362,10 +433,7 @@ def compute_dry_run(
         inputSnapshot=snapshot.scope_digest,
         computedAt=now,
         validUntil=dry_run_expiry(snapshot, scenarios, now),
-        counts=[
-            _impact_count(unit, unit_counts[unit], snapshot, understood and not partial)
-            for unit in units
-        ],
+        counts=_impact_counts(snapshot, trace, mutated=mutated, known=understood and not partial),
         diff=[ImpactDiff(targetRef=target.ref, category=spec.kind, before=before, after=after)]
         if understood
         else [],
