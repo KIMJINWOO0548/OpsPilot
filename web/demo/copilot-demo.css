@@ -36,7 +36,7 @@ body { margin: 0; background: #fafafa; }
 }
 .pilot *, .pilot *::before { box-sizing: border-box; }
 .pilot :is(h2,h3,p,dl,dd,ol,blockquote) { margin: 0; padding: 0; }
-.pilot :where(header,footer,h3,button,nav strong,nav span,.pd-context,.pd-sub,.pd-meta,.pd-pass,.pd-review h2,.pd-run>strong,.pd-receipt>strong) {
+.pilot :where(header,footer,h3,button,nav strong,nav span,.pd-context,.pd-sub,.pd-meta,.pd-cards p,.pd-review h2,.pd-run>strong,.pd-receipt>strong) {
   display: flex; align-items: center; gap: 8px;
 }
 .pilot svg { flex: none; }
@@ -108,11 +108,27 @@ body { margin: 0; background: #fafafa; }
 .pd-source .pd-meta code { color: var(--ink); }
 .pilot .pd-action { justify-content: center; height: 44px; color: var(--sub); background: var(--line); font-weight: 650; margin-top: auto; width: 100%; }
 .pilot .pd-action[data-hover]:not(:disabled) { background: #27272a; }
-.pd-pass { margin-left: auto; font-size: 14px; font-weight: 500; color: var(--accent); }
-.pd-change { display: grid; grid-template-columns: 1fr 20px 1fr; align-items: center; border: 1px solid var(--line); border-radius: 12px; margin: 16px 0; color: var(--sub); font-size: 14px; }
-.pd-change div { padding: 19px 22px; }
-.pd-change strong { display: block; font-size: 23px; margin-top: 6px; }
-.pd-change div:last-child strong { color: var(--ink); }
+.pd-brief { padding: 24px; background: var(--bg); }
+.pd-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.pd-cards article { padding: 18px 20px; border-radius: 12px; border: 1px solid var(--line); background: white; }
+.pd-cards article:first-child { grid-column: 1 / -1; }
+.pd-cards h3 { color: var(--sub); font-size: 15px; font-weight: 600; }
+.pd-cards h3 code { margin-left: auto; }
+.pd-cards h2 { margin: 10px 0 14px; font-size: 22px; }
+.pd-cards article > strong { display: block; margin: 8px 0 4px; font-size: 21px; }
+.pd-cards p strong { color: var(--ink); }
+.pd-cards p code { margin-right: 12px; }
+.pd-cards article:nth-child(2) p svg { color: var(--accent); }
+.pd-high { color: #b91c1c; }
+.pd-audit { margin: 26px 4px 0; }
+.pd-audit ol { margin-top: 12px; list-style: none; }
+.pd-audit li { position: relative; padding: 6px 0 6px 24px; }
+.pd-audit li::before { content: ''; position: absolute; left: 4px; top: 13px; width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--sub); }
+.pd-audit li:last-child::before { background: var(--ink); border-color: var(--ink); }
+.pd-audit li + li::after { content: ''; position: absolute; left: 8px; bottom: 21px; height: 26px; border-left: 1px solid #a1a1aa; }
+.pd-actions { display: grid; grid-template-columns: 1fr 2fr; gap: 10px; margin-top: auto; }
+.pd-actions button:first-child { justify-content: center; font-weight: 650; border: 1px solid #d4d4d8; }
+.pd-actions .pd-action { height: 52px; }
 .pd-list div { border-bottom: 1px solid var(--line); padding: 13px 0; }
 .pd-list dt { color: var(--sub); }
 .pd-list dd { display: flex; align-items: center; gap: 6px; }
@@ -156,7 +172,7 @@ body { margin: 0; background: #fafafa; }
   & header { padding: 0 14px; font-size: 16px; }
   & header b { width: 24px; height: 24px; }
   & header span { margin-left: 4px; font-size: 15px; }
-  & small, & code, & .pd-meta, & .pd-pass, & .pd-receipt div, & .pd-receipt button { font-size: 15px; }
+  & small, & code, & .pd-meta, & .pd-receipt div, & .pd-receipt button { font-size: 15px; }
   & header small { font-size: 13px; }
   & .pd-workspace { grid-template-columns: 1fr; grid-template-rows: 52px auto 1fr; }
   & nav { display: grid; align-items: center; padding: 0 12px; border: none; border-bottom: 1px solid var(--line); }
@@ -181,9 +197,23 @@ body { margin: 0; background: #fafafa; }
   & .pd-source cite, & .pd-source ~ button { display: none; }
   & .pd-source blockquote { font-size: 15px; padding: 8px; margin-top: 8px; }
   & .pd-source ~ h2 { margin: 9px 0 0; font-size: 16px; }
-  & .pd-change { margin: 8px 0 0; }
-  & .pd-change div { padding: 7px 10px; font-size: 15px; }
-  & .pd-change strong { font-size: 16px; margin: 0; }
+  & .pd-cards { gap: 8px; }
+  & .pd-cards article { padding: 8px 10px; border-radius: 8px; }
+  & .pd-cards h2 { margin: 2px 0; font-size: 16px; }
+  & .pd-cards article > strong { font-size: 16px; margin: 0; }
+  & .pd-cards article:not(:first-child) p, & .pd-decision > h3 { display: none; }
+  & .pd-audit, & .pd-audit ol { display: flex; gap: 12px; align-items: center; }
+  & .pd-audit { justify-content: space-between; margin: 10px 0 0; }
+  & .pd-audit ol { margin: 0; gap: 18px; }
+  & .pd-audit li { padding: 0 0 0 15px; }
+  & .pd-audit li::before { top: 7px; left: 0; }
+  & .pd-audit li + li::after { left: -14px; top: 11px; height: 0; width: 12px; border-top: 1px solid #a1a1aa; }
+  & .pd-decision { padding-top: 8px; }
+  & .pd-decision h2 { margin: 0 0 6px; }
+  & .pd-decision .pd-checks { margin-bottom: 6px; padding-top: 4px; }
+  & .pd-decision .pd-track { display: none; }
+  & .pd-decision .pd-meta { margin-top: 4px; }
+  & .pd-actions .pd-action { height: 44px; }
   & .pd-checks { margin: 0 0 10px; padding-top: 8px; }
   & .pd-checks button { height: 30px; font-size: 15px; }
   & .pd-checks .pd-conditions { padding: 9px; margin: 5px 0; }

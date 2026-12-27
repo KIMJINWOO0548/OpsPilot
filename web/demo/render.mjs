@@ -33,18 +33,21 @@ async function rehearse(width, height, compact) {
   });
   await page.addInitScript({content: clock + '\ninstallVirtualClock({fps: ' + fps + '});'});
   await page.goto(url.href, {waitUntil: 'networkidle'});
+  await page.bringToFront();
   const stage = page.locator('.ss-stage');
   await stage.waitFor({state: 'visible'});
   await page.evaluate(async () => {
     await document.fonts.ready;
     await window.__stageshow.clock.settle();
   });
+  // The native intersection observer can still be pending after the virtual clock settles.
+  await page.locator('.ss-stage:not([data-offscreen])').waitFor({state: 'visible'});
   const clip = await stage.boundingBox();
   assert.ok(clip && clip.width <= width && clip.height <= height);
   const frames = join(output, 'frames');
   if (record) await mkdir(frames);
   const timeline = {};
-  await page.bringToFront();
+  let actionBottom;
   for (let frame = 0; frame < fps * 40; frame++) {
     const mark = await stage.getAttribute('data-mark');
     if (mark && !Object.hasOwn(timeline, mark)) {
@@ -61,6 +64,8 @@ async function rehearse(width, height, compact) {
         });
         return {
           overflow: overflow.map(node => [node.outerHTML.slice(0, 60), node.clientWidth, node.scrollWidth, node.getBoundingClientRect().bottom]),
+          cards: [...panel.querySelectorAll('.pd-cards h3')].map(heading => heading.innerText.trim()),
+          bottom: panel.querySelector('.pd-actions')?.getBoundingClientRect().bottom,
           locked: panel.querySelector('[data-target="approve"]')?.disabled,
           checked: panel.querySelectorAll('[aria-checked="true"]').length,
           ttl: panel.querySelector('[data-target="ttl"]')?.textContent,
@@ -70,6 +75,16 @@ async function rehearse(width, height, compact) {
       });
       if (mark !== 'complete') await page.screenshot({clip, path: join(output, width + '-' + mark + '.png')});
       assert.deepEqual(state.overflow, [], mark + ' overflow ' + JSON.stringify(state.overflow));
+      if (['impact', 'verified', 'changed', 'checked'].includes(mark)) {
+        assert.equal(state.cards.length, 3);
+        assert.match(state.cards[0], /요청 요약/);
+        assert.deepEqual(state.cards.slice(1), ['근거 문서', '위험도']);
+        assert.match(state.text, /감사 로그/);
+        assert.match(state.text, /반려/);
+        assert.ok(state.bottom);
+        actionBottom ??= state.bottom;
+        assert.equal(state.bottom, actionBottom);
+      }
       if (mark === 'source') {
         assert.match(state.text, /수동으로 점검/);
         assert.match(state.text, /보류 권고/);

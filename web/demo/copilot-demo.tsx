@@ -129,23 +129,31 @@ function Review({checked, ttl, step}: Pick<Scene, 'checked' | 'ttl' | 'step'>) {
     </button>;
   }
   return <>
-    <section className="pd-analysis">
-      <div className="pd-context"><Icon name="key"/> A-103 · 읽기 권한</div>
-      <h2>야간 점검 이력 조회를 위한 임시 읽기 권한</h2>
-      <h3><Icon name="branches"/>변경 영향도 <span className="pd-pass"><Icon name="ring"/>계산 완료</span></h3>
-      <div className="pd-change">
-        <div>변경 전<strong>허용 안 함</strong></div>
-        <Icon name="arrow" size={19}/>
-        <div>변경 후<strong>허용</strong></div>
+    <section className="pd-analysis pd-brief">
+      <div className="pd-cards">
+        <article>
+          <h3><Icon name="key"/>요청 요약 <code>A-103</code></h3>
+          <h2>야간 점검 이력 조회를 위한 임시 읽기 권한</h2>
+          <p><code>fixture-reader</code>허용 안 함 <Icon name="arrow"/> <strong>허용</strong></p>
+        </article>
+        <article>
+          <h3><Icon name="file"/>근거 문서</h3>
+          <strong>SOP-A103</strong>
+          <p><Icon name="ring"/>점검 규정 일치</p>
+        </article>
+        <article>
+          <h3><Icon name="shield"/>위험도</h3>
+          <strong className="pd-high">고위험</strong>
+          <p>권한 조합 1개 변경</p>
+        </article>
       </div>
-      <dl className="pd-list">
-        <div><dt>대상 역할</dt><dd><code>fixture-reader</code></dd></div>
-        <div><dt>영향 범위</dt><dd>1개 권한 조합</dd></div>
-        <div><dt>규정 시뮬레이션</dt><dd><Icon name="ring"/>근거 일치 · SOP-A103</dd></div>
-      </dl>
+      <section className="pd-audit">
+        <h3><Icon name="history"/>감사 로그</h3>
+        <ol><li>요청 등록</li><li>영향도 계산 완료</li></ol>
+      </section>
     </section>
-    <aside className="pd-review">
-      <h3><Icon name="shield"/>승인 검토 <small>고위험</small></h3>
+    <aside className="pd-review pd-decision">
+      <h3><Icon name="shield"/>승인 검토</h3>
       <h2><Icon name="spark" size={20}/>조건부 승인 권고</h2>
       <p className="pd-reason">모의 역할에 읽기 권한을 추가합니다.</p>
       <div className="pd-checks">
@@ -157,9 +165,12 @@ function Review({checked, ttl, step}: Pick<Scene, 'checked' | 'ttl' | 'step'>) {
           {check(2)}{step === 'changed' && <small>재확인 필요</small>}
         </div>
       </div>
-      <button className="pd-action" tabIndex={-1} disabled={checked < 3} data-target="approve" data-cursor="hand">
-        <Icon name={checked === 3 ? 'check' : 'lock'}/>조건부 승인
-      </button>
+      <div className="pd-actions">
+        <button tabIndex={-1}>반려</button>
+        <button className="pd-action" tabIndex={-1} disabled={checked < 3} data-target="approve" data-cursor="hand">
+          <Icon name={checked === 3 ? 'check' : 'lock'}/>조건부 승인
+        </button>
+      </div>
     </aside>
   </>;
 }
