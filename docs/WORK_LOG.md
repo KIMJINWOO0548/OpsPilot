@@ -1,5 +1,57 @@
 # Dev / Research Work Log
 
+## 2026-12-27 — 담당자 인계, 승인 조건과 원복 증빙
+
+기준 커밋은 `2fab86e`다. 로컬 합성 v2와 오프라인 평가를 변경했다. v1의 실행 경로, 실제 시스템 권한, 외부 모델·자료와 배포 설정은 그대로 두었다. [구현과 검토 기준](design/COPILOT_REVIEW_CONTINUITY.md) · [실행 안내](DEPLOYMENT.md#원복-판정-확인) · [시연](PORTFOLIO_DEMO.md)
+
+### 확인한 문제와 변경
+
+- 인계 전 담당자와 계정 세대가 바뀐 담당자가 배정된 요청을 재계산해도 201을 받았다. 담당자가 확인한 항목이 무효화될 수 있어 사용자 승인 후 작성자와 현재 담당자로 제한했다. 계산 시작과 저장, 화면의 허용 조치에 적용했다. `python -m pytest -q tests/test_copilot_assigned_calculation.py`의 재현 2건이 변경 전 실패했고 변경 후 계산 중 인계를 포함해 3건이 통과했다. 미배정 요청은 기존 규칙을 따른다.
+- 요청 목록에 권한을 반영한 검색·상태·내 담당 필터를 추가했다. 이전 사유와 승인 조건, 인계 후 승인 회수, 보류·반려 재개와 열람 범위 변경 후 재검토를 구분했다. Phase 2로 열어도 기존 실행에 연결된 검토를 덮어쓰지 않는다.
+- 영향도에 대상별 최단 경로를 표시한다. 변경 전후가 같으면 보류하고 중요 의존 대상은 고위험으로 분류한다. 고위험 변경의 원복 조건 여섯 값이 달라지면 해당 확인만 다시 받는다. `0`과 임계치 사용 안 함을 구분한다.
+- 충돌로 원복할 때 판정을 촉발한 관측과 당시 인용 버전을 연결했다. 원문과 원복 영수증을 받을 때 현재 권한을 검사한다. 다른 영수증의 정상 PDF가 잘못 연결된 경우 기존 캐시 응답 전에 거부한다. 관측을 검증할 수 없으면 해당 표본으로 판정하지 않는다. [위협 모델](safety/THREAT_MODEL.md)
+
+### 복구와 이전 작업공간
+
+- 서로 다른 임시 합성 DB에서 이전 정책 `ops-v2-local-2`의 적용 대기, 활성, 완료 상태를 만들어 새 Phase 3 API로 열었다. 적용 대기는 대상 버전 1을 유지하고 재검토로 전환됐다. 활성은 만료 후 원복됐고 완료는 그대로였다. 기존 영수증 3건의 JSON과 PDF 해시가 모두 같았고 PDF 재조회는 304였다. [교체 절차와 주의점](DEPLOYMENT.md#기존-합성-작업공간-갱신)
+- 실제 시계로 원복 기준 3,600초를 설정하고 오류율·규정 충돌 조건을 껐다. `python -m opspilot_x.copilot.worker --db <임시 합성 DB> --once`로 설정을 30분에서 20분으로 바꾼 뒤 워커 없이 기한을 넘겼다. 별도 프로세스에서 다시 로그인해 조회했을 때 `CANARY_ACTIVE`와 `TTL_EXPIRED`가 함께 보였고 `rolledBackAt`은 비어 있었다. 적용 영수증 1건과 버전 2를 유지했다.
+- 워커를 한 번 실행하자 버전 3, 30분으로 원복되고 `ROLLED_BACK`으로 전환됐다. 적용 01시 55분 35초, 만료 02시 55분 35초, 실제 원복 02시 55분 57초(KST)였다. 적용과 원복의 JSON·PDF를 각각 열고 원복 JSON 시각과 완료 시각을 대조했다. 지연에는 의도한 중단과 재시작 시간이 포함된다. 이 한 사례로 처리 시간이나 가용성을 보장할 수 없다.
+
+최종 소스로 위 합성 DB 네 개를 읽기 전용으로 열어 `verify_operation_receipt`와 `receipt_report`로 적용·원복 영수증 총 6건을 대조했다. 이전에 발급한 3건의 공개 JSON과 PDF를 갱신 전에 남긴 체크섬과 비교했다. [검증 요약과 읽는 방법](design/COPILOT_REVIEW_CONTINUITY.md#복구-기록-읽기)에 권한이나 세션 정보, DB 파일은 포함하지 않았다.
+
+추가 임시 파일에서는 순서를 거꾸로 적용했다. 이전 버전에서 모의 설정을 적용한 뒤 제어 시계로 기한을 넘겼다. 새 워커를 먼저 실행하자 원복이 저장된 뒤 `receipt_reports_v2.binding_digest` 열이 없어 SQLite 오류가 발생했다. 새 서버를 시작하고 원복 JSON 200, PDF 409를 확인했다. 다음 `worker_tick`은 대상 버전과 두 영수증을 그대로 두고 PDF만 발급했다. [복구 절차](DEPLOYMENT.md#기존-합성-작업공간-갱신)를 추가했다. 이 순서의 실행을 사전에 차단하는 기능은 미구현이다.
+
+### 화면과 시연
+
+- `corepack pnpm test` 웹 단위 33건, `npm run build` 앱 타입 검사와 Vite 빌드, 데모의 `tsc --project web/demo/tsconfig.json`, 변경한 모듈의 `node --check`가 통과했다. Node 24를 사용했다.
+- `python tests/browser/run_copilot.py --scenario <trace|review|continuity>`로 별도 로컬 합성 API에서 Chrome 검증을 수행했다. 시점 정정, 영향 경로, 조건 수정 후 승인 잠금, 인계 전 세션의 403과 최신 담당자 재조회, 충돌 원문과 원복 증빙을 확인했다. 30초 기준으로 실행한 화면의 실제 적용 시간은 약 31초였다. [화면과 재현 방법](design/COPILOT_DECISION_EVIDENCE.md#브라우저-재현)
+- 인터페이스 변경 전후를 같은 데이터와 화면 크기로 비교했다. 처음에는 이전 UI에서 확인 전에 잠겨 있던 필드를 편집하려다 대기 시간이 초과됐다. 동일한 편집 전 상태를 비교하고 잠금 여부는 별도로 확인했다. 시점 비교 자료 준비 중 테스트 클라이언트에서 로컬 제한으로 404가 발생해 테스트 설정에서만 로컬 요청을 명시했다. 실행 서버는 루프백 전용이다.
+- `--scenario review --phase 1`에서는 승인 조작이 없었다. Phase 2에서는 승인 한 건이 저장됐고 카나리 버튼과 실행 테이블이 없었다. 처음 비교할 때 승인 뒤 메뉴명이 ‘승인 기록’으로 바뀌어 ‘승인 검토’를 기다리다가 실패했다. 올바른 메뉴로 이전 빌드와 새 빌드에 같은 기록을 열어 비교했다. 승인 시각과 시작 요청 기한을 분리하고 320~1440px의 여섯 폭에서 날짜·시간·KST가 한 줄에 있는지 확인했다. `continuity --phase 2`는 지원되지 않는 조합으로 종료 코드 2를 반환했다.
+- 고위험 검토 화면의 [Lighthouse 접근성과 모바일 성능](design/COPILOT_DECISION_EVIDENCE.md#좁은-화면과-느린-연결)을 기록했다. 승인 전 화면에서 폭 320·768·844·1081·1280px의 Tab 순서를 따라가며 초점 중심이 다른 요소에 가리지 않는지 확인했다. Impeccable의 선택 표시 지적을 반영한 뒤 `detect --json --changed` 결과가 비어 있었다. 실제 터치 기기와 화면 낭독기, 전체 WCAG 적합성은 미검증이다.
+- `node scripts/check_temporal_handoff_browser.cjs`는 기존 합성 API에 v2 기능 조회가 없어 먼저 실패했다. Phase 0의 404 응답과 한국어 승인함 버튼을 반영했다. 현재 빌드에서 1440·390px의 저장 시점 유지, 키보드 이동, 잘못된 감사 응답 2종과 다른 요청 ID 거부 후 복구를 확인했다. 이 검사는 API를 가로채는 v1 화면 검사다.
+- Stageshow에서 60초 조건 확인, 30초로 편집, 재확인, 기한 도달과 실제 회수를 다른 장면으로 구성했다. 첫 리허설 중 데스크톱 진행이 멈춰 페이지 활성화와 진행 위치 진단을 추가했다. 최초 정지 원인은 확정하지 못했다. `node web/demo/render.mjs <새 폴더> --film`으로 MP4와 GIF, 두 폭의 미리보기를 만들고 FFprobe와 FFmpeg로 길이와 전체 디코딩을 확인했다. 36초 영상에서 원복 완료를 32초로 설정한 것은 합성 예시다.
+
+### 평가와 검사
+
+- 작업 시작 시 `python -m pytest -q`에서 387건 통과, 1건 실패, 4건 제외였다. `test_draft_process_restart.py`의 데스크톱 프로세스 시작 대기에서 `_queue.Empty`가 발생했다. 실패 사례는 코드와 제한 시간을 바꾸지 않고 단독으로 통과했다. 최초 실패 원인은 미확정이다.
+- 구현 후 `python -m pytest -q --durations=10 -ra`에서 452건 통과, 선택형 Chrome 4건 제외, Starlette TestClient의 httpx 사용 중단 예고 1건이었다. 프로젝트 Python 3.12 환경에는 Playwright가 없어 기존 Python 3.13의 Playwright를 사용해 `OPSPILOT_GUIDANCE_BROWSER=1`로 `tests/test_guidance_browser.py`만 실행했다. 4건이 통과했고 이미 불러온 anyio의 pytest 재작성 경고 2건이 있었다. 전역 설치나 프로젝트 의존성 변경은 없었다.
+- 이후 추가한 `test_late_confirmation_keeps_the_original_observation_deadline`을 단독 검증했다. 가상 시계로 적용 저장 뒤 확인이 승인 기한보다 늦어지는 경우를 재현했다. 재적용 없이 첫 효과를 확인하고 기존 관측 기한을 사용해 표본 부족으로 원복했다. 새 검증은 동일 프로세스에서 시각과 점유 기한을 바꾼다. 실행 중인 프로세스를 강제로 종료하지 않는다.
+- [Hurl 계약 3개](design/COPILOT_DECISION_EVIDENCE.md#실제-http-계약)에 `hurl --test --jobs 1`로 요청 25개가 통과했다. 이전 담당자의 재계산 거부와 사유 비공개, 현재 담당자의 검색·인계 사유·재계산을 확인했다. 워커를 시작하지 않아 실행 대기 1건, 효과 영수증 0건이었다.
+- `ruff check src tests scripts`와 변경 Python 파일의 `ruff format --check`를 실행했다. 새 회귀 검사의 긴 비교식 한 줄을 정리한 뒤 통과했다. 기존 작은따옴표 스타일 두 파일은 해당 스타일을 지정해 변경 구간만 검사했다.
+- `python scripts/check_package.py`에서 필수 27개 경로를 확인했다. `python scripts/smoke_demo.py`의 승인 후 응답 유실과 조정, `python scripts/eval_smoke.py`의 합성 경로 8건이 통과했다.
+- `python scripts/eval_compare.py evaluation/examples/contract_v1/experiment.json`의 기본 결과를 `--diagnostics --calibration-out <임시 파일>` 결과와 비교했다. 실행 시각과 추가 진단을 제외한 기존 결과가 같았다. [고정 입력 30개와 변경된 시점 쌍 5개](design/OBSERVATION_DIAGNOSTICS.md)는 계약 검사용이다. G0/G1의 실제 자료, 독립 라벨과 봉인 평가, 생산 환경 성능은 미검증이다.
+- `score_predictions`와 `diagnose`에 [펌프 정정 사례의 인용 조합 세 가지](design/OBSERVATION_DIAGNOSTICS.md#정정-전후-문서를-함께-인용한-경우)를 넣었다. 조치가 같아도 새 문서 누락 여부에 따라 채점이 달라졌다. 두 버전을 함께 인용하면 채점은 통과하고 이전 근거 유지 진단은 증가했다. 실제 답변의 인용 목적은 별도 검토가 필요하다.
+
+### 배포 후보 점검
+
+- 임시 Git 인덱스의 파일만 사용해 `python -m pip wheel --no-build-isolation --no-deps --no-index`로 패키지를 만들었다. 원본 `src/`를 제외한 검증용 폴더에 이 휠을 풀었다. Python 모듈 34개와 합성 근거, 나눔고딕 파일·매핑·라이선스가 소스와 바이트 단위로 일치했다. `python -m pip check`와 필수 파일 검사 27개가 통과했다.
+- 위 휠을 불러온 Python 3.12에서 `pytest.main(["-q", "-ra", "--tb=short"])`을 실행했다. 확인 지연 회귀 사례를 포함해 453건이 통과했고 선택형 Chrome 4건은 제외됐다. Starlette TestClient의 httpx 사용 중단 예고 1건이 남았다. 이 결과와 별도 브라우저 검증은 합산하지 않았다.
+- 원복 판정·영수증 변경 8개 파일만 이전 정책 `ops-v2-local-2`에 적용한 별도 Git 사본을 확인했다. 충돌 인용, 관측 격리, 보고서 결합, 기한 초과와 늦은 확인에 대한 pytest 19건이 통과했다. anyio 재작성과 Starlette TestClient 경고가 각각 1건 있었다. 새 검토 정책 없이도 이 변경을 독립적으로 적용할 수 있는지 확인했다.
+- [모바일 요청 순서와 정적 파일 전송 설계](design/COPILOT_DECISION_EVIDENCE.md#전송량을-줄이기-위한-후속-설계)에 Lighthouse의 기존 네트워크 기록과 최종 빌드 파일의 오프라인 압축 결과를 구분했다. 서버 압축이나 API 호출 순서는 변경하지 않았다.
+- `gitleaks dir . --redact`가 4건을 탐지해 종료 코드 1이었다. 모두 기존 `main`과 동일한 평가·검증 JSON에서 `code_sha256` 또는 `source_sha256` 아래 `src/opspilot_x/api.py`의 체크섬이었다. 탐지 결과를 숨기는 예외나 필터를 저장소에 추가하지 않았다.
+- `semgrep scan`은 외부 전송 없이 명령 실행, 동적 SQL, HTML 삽입, 브라우저 영구 저장에 대한 로컬 패턴을 검사했다. `actionlint`가 통과했다. `hadolint Dockerfile`은 기존 23행 HEALTHCHECK의 DL3025 경고로 실패했다. 컨테이너를 로컬에서 시작하거나 배포하지 않았다.
+- `trivy fs`의 로컬 DB로 pnpm과 Flutter 잠금 파일을 검사했다. 두 파일에서 탐지는 없었다. Python은 `requirements-runtime.lock`의 동일 바이트 사본을 임시 `requirements.txt`로 검사했다. 기존 `opentelemetry-api==1.45.1`에서 중간 등급 1건을 탐지했다. [GHSA-mf5v-w3w3-f6cg](https://github.com/advisories/GHSA-mf5v-w3w3-f6cg)의 수정 버전은 1.45.2다. 해당 패키지는 FastAPI의 의존성이다. 이 앱에서의 실제 영향은 확인하지 않았다.
+
 ## 2026-12-14 — 운영 코파일럿 Stageshow 시연과 화면 문구
 
 기준 커밋은 `69c6b7a`다. [시연 안내](PORTFOLIO_DEMO.md)에 서로 다른 두 요청을 담았다. 첫 요청에서는 점검 지침이 정정된 시점과 발효된 시점을 구분한다. 두 번째 요청에서는 독립 검토, 카나리 시작, 시간 만료와 원복 증빙을 보여 준다. 30초 대기는 영상에서만 압축했다. 기존 v1 웹 승인함의 장면과 GIF는 보존했다. 기본 실행이나 승인·권한 정책은 변경하지 않았다.
