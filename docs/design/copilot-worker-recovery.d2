@@ -1,0 +1,50 @@
+shape: sequence_diagram
+style.fill: "#FFFFFF"
+style.stroke-width: 0
+classes: {
+  participant: {
+    style: {
+      fill: "#FAFAFA"
+      stroke: "#71717A"
+      font-color: "#09090B"
+      border-radius: 8
+      font-size: 20
+      bold: false
+      stroke-width: 1
+    }
+  }
+}
+(* -> *)[*].style: {
+  font-size: 18
+  italic: false
+  font-color: "#27272A"
+  stroke: "#52525B"
+}
+reviewer: 승인자 UI {class: participant}
+api: 검토 API {class: participant}
+worker: 워커 CLI {class: participant}
+db: 합성 DB {class: participant}
+
+reviewer -> api: 최종 조건 확인 후 승인
+api -> reviewer: 승인 기록 · 시작 요청 기한
+reviewer -> api: 같은 세션에서 카나리 시작
+api -> db: 승인과 대상 버전 확인 후 실행 등록
+worker -> db: 모의 적용 · 영수증 저장
+db -> worker: 적용 시각부터 TTL 계산
+worker.delay: 워커 중단 중 TTL 경과 {
+  style: {
+    fill: "#FFFBEB"
+    stroke: "#B45309"
+    font-color: "#78350F"
+    font-size: 18
+    stroke-width: 1
+  }
+}
+reviewer -> api: 실행 상태 조회
+api -> db: 적용 기록과 원복 조건 확인
+api -> reviewer: 기한 경과 · 원복 미완료
+worker -> db: 재시작 후 원복 사유 기록
+worker -> db: 버전 확인 후 원복 · 영수증 저장
+reviewer -> api: 실행 결과와 영수증 조회
+api -> db: 현재 열람 권한과 증빙 확인
+api -> reviewer: 원복 완료 시각 · 실제 적용 시간

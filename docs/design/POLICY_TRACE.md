@@ -22,9 +22,9 @@
 
 [로그인](../portfolio/console-login.png) · [근거 조사](../portfolio/console-investigation.png) · [고위험 검토](../portfolio/copilot-review.png) · [모바일 조건 검토](../portfolio/copilot-narrow.png) · [원복 근거](../portfolio/copilot-rollback.png)
 
-[Linear의 UI 개편 기록](https://linear.app/now/how-we-redesigned-the-linear-ui)에서 탐색 영역과 작업 영역의 정렬을, [Geist 서체 가이드](https://vercel.com/geist/typography)에서 정보 위계별 크기와 굵기 사용을 참고했다. 한국어 본문과 날짜·해시를 구분하고, 요청 사유를 가장 크게 표시한다. 승인자는 변경 전후의 역할과 유효 시간을 확인한다. 카나리 시간선에서 검은 끝점은 최대 활성 시간, 주황색 표시는 그보다 앞선 관측 기한이다.
+[Linear의 UI 개편 기록](https://linear.app/now/how-we-redesigned-the-linear-ui)에서 탐색 영역과 작업 영역의 정렬을, [Geist 서체 가이드](https://vercel.com/geist/typography)에서 정보 위계별 크기와 굵기 사용을 참고했다. 한국어 본문과 날짜·해시를 구분하고, 요청 사유를 가장 크게 표시한다. 카나리 시간선에서 검은 끝점은 원복 기준 시간, 주황색 표시는 그보다 앞선 관측 기한이다. 실제 완료 시각은 검증된 원복 영수증이 있어야 표시한다.
 
-목록은 불러온 요청만 검색한다. `/`로 검색창에 접근하며 검토 대기·승인 완료를 따로 볼 수 있다. 좁은 화면에서는 요청 상세, 승인 검토, 목록 복귀로 이동한다. 실제 계정 전환·독립 승인 조건을 유지한다. [합성 계정과 실행 방법](../DEPLOYMENT.md) · [Chrome 검증 절차](COPILOT_DECISION_EVIDENCE.md)
+목록에서 `/`를 누르면 검색창으로 이동한다. 서버는 현재 열람 가능한 요청을 대상으로 첫 페이지 밖까지 검색한다. 검토 대기·보류·승인 완료와 내 담당을 함께 걸러 볼 수 있다. 좁은 화면에서는 요청 상세, 승인 검토, 목록 복귀로 이동한다. [검색과 검토 권한](COPILOT_REVIEW_CONTINUITY.md) · [합성 계정과 실행 방법](../DEPLOYMENT.md) · [Chrome 검증 절차](COPILOT_DECISION_EVIDENCE.md)
 
 ## 재현 가능한 판정 비교
 

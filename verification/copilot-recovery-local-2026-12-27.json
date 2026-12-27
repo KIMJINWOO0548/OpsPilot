@@ -1,0 +1,157 @@
+{
+  "schema": "opspilot.copilot-recovery-verification.v1",
+  "checked_at_utc": "2026-12-26T20:04:32Z",
+  "scope": "local_synthetic_sqlite_phase_3",
+  "verification_policy": "ops-v2-local-3",
+  "receipt_verifier_git_tree": {
+    "path": "src/opspilot_x/copilot",
+    "oid": "586b0238b06939d968364940b13815b4d672a605"
+  },
+  "reader": "read-only SQLite snapshot, verify_operation_receipt and receipt_report",
+  "intentional_worker_pause": {
+    "clock": "system_utc",
+    "conditions": {
+      "activeTtlSeconds": 3600,
+      "observationWindowSeconds": 60,
+      "observationTimeoutSeconds": 180,
+      "minimumSamples": 20,
+      "errorThresholdBps": null,
+      "conflictThreshold": null
+    },
+    "applied_at": "2026-12-26T16:55:35.374299+00:00",
+    "approval_expires_at": "2026-12-26T17:10:28.351522+00:00",
+    "active_until": "2026-12-26T17:55:35.374299+00:00",
+    "evaluated_at": "2026-12-26T17:55:57.386479+00:00",
+    "rolled_back_at": "2026-12-26T17:55:57.435111Z",
+    "deadline_to_rollback_us": 22060812,
+    "after_deadline_before_worker": {
+      "state": "CANARY_ACTIVE",
+      "observation_reasons": [
+        "TTL_EXPIRED"
+      ],
+      "rolled_back_at": null,
+      "target_revision": 2,
+      "interval_minutes": 20,
+      "receipt_count": 1
+    },
+    "after_worker": {
+      "state": "ROLLED_BACK",
+      "reason": "TTL_EXPIRED",
+      "target_revision": 3,
+      "interval_minutes": 30
+    },
+    "verified_receipts": {
+      "APPLY": {
+        "occurred_at": "2026-12-26T16:55:35.374299Z",
+        "json_bytes": 962,
+        "pdf_bytes": 2376
+      },
+      "ROLLBACK": {
+        "occurred_at": "2026-12-26T17:55:57.435111Z",
+        "json_bytes": 1499,
+        "pdf_bytes": 2932
+      }
+    }
+  },
+  "api_first_upgrade": {
+    "clock": "controlled",
+    "prior_commit": "2fab86e5fde3b1cd3942fb23c32a5405f86c2cf2",
+    "prior_policy": "ops-v2-local-2",
+    "transitions": [
+      {
+        "before": "APPLY_QUEUED",
+        "after": {
+          "state": "NEEDS_REVIEW",
+          "reason": "APPROVAL_STALE",
+          "target_revision": 1,
+          "interval_minutes": 30
+        },
+        "original_json_and_pdf_unchanged_for": [],
+        "verified_receipt_kinds": []
+      },
+      {
+        "before": "CANARY_ACTIVE",
+        "after": {
+          "state": "ROLLED_BACK",
+          "reason": "TTL_EXPIRED",
+          "target_revision": 3,
+          "interval_minutes": 30
+        },
+        "original_json_and_pdf_unchanged_for": [
+          "APPLY"
+        ],
+        "verified_receipt_kinds": [
+          "APPLY",
+          "ROLLBACK"
+        ]
+      },
+      {
+        "before": "ROLLED_BACK",
+        "after": {
+          "state": "ROLLED_BACK",
+          "reason": "TTL_EXPIRED",
+          "target_revision": 3,
+          "interval_minutes": 30
+        },
+        "original_json_and_pdf_unchanged_for": [
+          "APPLY",
+          "ROLLBACK"
+        ],
+        "verified_receipt_kinds": [
+          "APPLY",
+          "ROLLBACK"
+        ]
+      }
+    ]
+  },
+  "limits": {
+    "target": "synthetic_alert_interval",
+    "external_effects": false,
+    "worker_process_killed": false,
+    "runtime_latency_benchmark": false,
+    "production_or_research_gate_completed": false,
+    "raw_workspaces_included": false
+  },
+  "worker_first_rehearsal": {
+    "clock": "controlled",
+    "prior_policy": "ops-v2-local-2",
+    "error": "missing receipt_reports_v2.binding_digest",
+    "before": {
+      "state": "CANARY_ACTIVE",
+      "reason": null,
+      "target_revision": 2,
+      "pdf": {
+        "APPLY": "READY"
+      },
+      "binding_column": false,
+      "interval_minutes": 20
+    },
+    "after_worker_error": {
+      "state": "ROLLED_BACK",
+      "reason": "TTL_EXPIRED",
+      "target_revision": 3,
+      "pdf": {
+        "APPLY": "READY",
+        "ROLLBACK": "PENDING"
+      },
+      "binding_column": false,
+      "interval_minutes": 30
+    },
+    "after_api_and_worker": {
+      "state": "ROLLED_BACK",
+      "reason": "TTL_EXPIRED",
+      "target_revision": 3,
+      "pdf": {
+        "APPLY": "READY",
+        "ROLLBACK": "READY"
+      },
+      "binding_column": true,
+      "interval_minutes": 30
+    },
+    "processed": 0,
+    "rendered": 1,
+    "existing_apply_pair_preserved": true,
+    "receipt_payloads_preserved": true,
+    "pending_pdf_http": 409
+  }
+}
