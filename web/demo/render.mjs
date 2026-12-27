@@ -14,7 +14,7 @@ const output = destination ? resolve(destination) : await mkdtemp(join(tmpdir(),
 console.log('Output', output);
 const film = process.argv.includes('--film');
 const fps = 24;
-const marks = ['compare', 'source', 'impact', 'checked', 'approved', 'active', 'rollback', 'export', 'complete'];
+const marks = ['compare', 'source', 'impact', 'verified', 'changed', 'checked', 'approved', 'active', 'due', 'rollback', 'export', 'complete'];
 const source = await readFile(new URL('./stageshow/clock.ts', import.meta.url), 'utf8');
 const clock = stripTypeScriptTypes(source).replace(/^export /gm, '');
 const browser = await chromium.launch({channel: 'chrome'});
@@ -44,6 +44,7 @@ async function rehearse(width, height, compact) {
   const frames = join(output, 'frames');
   if (record) await mkdir(frames);
   const timeline = {};
+  await page.bringToFront();
   for (let frame = 0; frame < fps * 40; frame++) {
     const mark = await stage.getAttribute('data-mark');
     if (mark && !Object.hasOwn(timeline, mark)) {
@@ -51,15 +52,19 @@ async function rehearse(width, height, compact) {
       const state = await stage.evaluate(el => {
         const panel = el.querySelector('.pilot');
         const rect = panel.getBoundingClientRect();
+        const footer = panel.querySelector('footer').getBoundingClientRect();
         const overflow = [...panel.querySelectorAll('*')].filter(node => {
           const b = node.getBoundingClientRect();
           return b.width && b.height && (b.right > rect.right + 1 || b.left < rect.left - 1 || b.bottom > rect.bottom + 1 ||
+            (node.closest('.pd-workspace') && b.bottom > footer.top + 1) ||
             (node.clientWidth && node.scrollWidth > node.clientWidth + 1));
         });
         return {
           overflow: overflow.map(node => [node.outerHTML.slice(0, 60), node.clientWidth, node.scrollWidth, node.getBoundingClientRect().bottom]),
           locked: panel.querySelector('[data-target="approve"]')?.disabled,
           checked: panel.querySelectorAll('[aria-checked="true"]').length,
+          ttl: panel.querySelector('[data-target="ttl"]')?.textContent,
+          permission: panel.querySelector('.pd-review .pd-list div:last-child dd')?.textContent,
           text: panel.innerText,
         };
       });
@@ -74,13 +79,29 @@ async function rehearse(width, height, compact) {
         assert.equal(state.checked, 0);
         assert.equal(state.locked, true);
       }
-      if (mark === 'checked') {
+      if (mark === 'verified' || mark === 'checked') {
         assert.equal(state.checked, 3);
         assert.equal(state.locked, false);
+        assert.equal(state.ttl, mark === 'verified' ? '60' : '30');
+      }
+      if (mark === 'changed') {
+        assert.equal(state.checked, 2);
+        assert.equal(state.locked, true);
+        assert.equal(state.ttl, '30');
+        assert.match(state.text, /재확인 필요/);
       }
       if (mark === 'approved') assert.match(state.text, /카나리 시작/);
       if (mark === 'active') assert.match(state.text, /카나리 활성/);
-      if (mark === 'rollback') assert.match(state.text, /원복 영수증/);
+      if (mark === 'due') {
+        assert.equal(state.permission, '허용');
+        assert.match(state.text, /워커 처리 대기/);
+        assert.doesNotMatch(state.text, /원복 영수증|원복 완료/);
+      }
+      if (mark === 'rollback') {
+        assert.equal(state.permission, '허용 안 함');
+        assert.match(state.text, /실제 적용 32초/);
+        assert.match(state.text, /원복 영수증/);
+      }
       if (mark === 'export') assert.match(state.text, /PDF 저장 완료/);
     }
     if (mark === 'complete') break;
@@ -97,6 +118,14 @@ async function rehearse(width, height, compact) {
     frame += advanced - 1;
   }
   assert.deepEqual(errors, []);
+  if (!timeline.complete) {
+    const position = await stage.evaluate(el => ({
+      width: innerWidth, hidden: document.hidden, offscreen: el.hasAttribute('data-offscreen'),
+      frame: window.__stageshow.clock.frame, step: el.querySelector('.pilot')?.dataset.step,
+      checks: el.querySelectorAll('[aria-checked=true]').length,
+    }));
+    throw new Error(`Incomplete Stageshow timeline ${JSON.stringify({timeline, position})}`);
+  }
   assert.deepEqual(Object.keys(timeline), marks);
   console.log({width, timeline});
   await page.emulateMedia({reducedMotion: 'reduce'});

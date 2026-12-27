@@ -6,16 +6,26 @@
 
 [![점검 지침의 정정 원문과 보류 권고. 클릭하면 MP4를 엽니다.](portfolio/opspilot-web-preview.png)](portfolio/opspilot-web-demo.mp4)
 
-[28초 MP4](portfolio/opspilot-web-demo.mp4) · [반복 재생 GIF](portfolio/opspilot-web-demo.gif) · [모바일 미리보기](portfolio/opspilot-web-preview-mobile.png) · [Stageshow 소스와 재생 방법](../web/demo/REHEARSAL.md)
+[36초 MP4](portfolio/opspilot-web-demo.mp4) · [반복 재생 GIF](portfolio/opspilot-web-demo.gif) · [모바일 미리보기](portfolio/opspilot-web-preview-mobile.png) · [Stageshow 소스와 재생 방법](../web/demo/REHEARSAL.md)
 
 | 장면 | 검토자가 확인할 내용 | 실제 콘솔 |
 | --- | --- | --- |
 | 시점 비교 | 09시에 알 수 있던 지침은 센서 진단 우선입니다. 09시 12분에 기록된 정정을 반영하면 같은 09시의 지침은 수동 점검입니다. 09시 30분에는 현장 점검이 우선입니다. | [원문 발췌](portfolio/copilot-trace.png) · [모바일](portfolio/copilot-trace-mobile.png) |
-| 승인 검토 | 다른 요청을 열어 모의 역할의 읽기 권한이 어떻게 달라지는지 확인합니다. 영향 범위, 규정과 인용, 원복 조건을 모두 확인하면 조건부 승인이 가능합니다. | [고위험 검토](portfolio/copilot-review.png) · [30초 설정](portfolio/copilot-narrow.png) |
+| 승인 검토 | 읽기 권한 요청에서 세 항목을 확인합니다. 원복 기준을 60초에서 30초로 줄이면 확인 수가 3개에서 2개로 바뀝니다. 새 조건을 확인해야 승인할 수 있습니다. | [고위험 검토](portfolio/copilot-review.png) · [30초 설정](portfolio/copilot-narrow.png) |
 | 모의 실행 | 승인 뒤에도 권한은 그대로입니다. 승인한 검토자가 **카나리 시작**을 누르면 워커가 모의 대상에 적용합니다. | [직접 실행하기](DEPLOYMENT.md#원복-판정-확인) |
-| 원복 증빙 | 이 사례에서는 규정 충돌 없이 최대 적용 시간 30초가 지나 권한이 회수됩니다. 원복 사유와 승인 조건을 JSON 및 PDF에서 확인합니다. | [원복 판정 근거](portfolio/copilot-rollback.png) |
+| 원복 증빙 | 09시 45분 30초에 원복 조건을 충족해도 워커가 처리하기 전까지는 읽기 권한이 남습니다. 32초에 원복을 마친 뒤 JSON과 PDF를 확인합니다. | [원복 판정 근거](portfolio/copilot-rollback.png) |
 
-영상은 합성 사례를 Stageshow로 재구성했습니다. 설명을 위해 시각과 식별자를 고정하고 대기 시간을 압축했습니다. 영상 재생 중에는 서버에 요청을 보내거나 파일을 저장하지 않습니다. 표에 연결된 화면은 별도 SQLite 작업공간에서 실제 콘솔을 실행해 확인한 결과입니다. [시점 비교의 의미](design/POLICY_TRACE.md) · [실행과 영수증 검증 절차](design/COPILOT_DECISION_EVIDENCE.md)
+영상은 Stageshow의 가상 시계와 커서로 구성했습니다. 시각과 식별자는 설명용이며 대기 시간을 압축했습니다. 영상 재생 중에는 서버 요청이나 파일 저장이 없습니다. 표에 연결된 화면은 별도 SQLite 작업공간에서 실제 콘솔을 실행한 결과입니다. 실행마다 처리 시각과 영수증이 달라집니다.
+
+영상에서는 원복 기준 60초, 집계 구간 10초로 시작합니다. 실제 콘솔의 기본값은 각각 600초와 60초입니다. 30초 조건을 재현하려면 집계 구간도 10초로 줄이고 [실행 안내](DEPLOYMENT.md#원복-판정-확인)에 따라 오류율 임계치를 비워 두세요. SOP-A103은 점검 순서를 정하는 규정입니다. 읽기 권한의 대상과 변경 전후 값은 **변경 영향도**에서 따로 확인합니다.
+
+### 직접 이어서 검토하기
+
+1. [알림 간격의 영향 경로](portfolio/copilot-dependencies.png)에서 30분을 20분으로 줄일 때 모니터링 작업과 알림 작업이 어떻게 연결되는지 확인합니다.
+2. [담당 인계](portfolio/copilot-handover.png)에서 **내 담당**을 선택하고 승인 회수 표시와 인계 사유를 확인합니다. 이전 담당자가 승인한 조건은 참고용입니다.
+3. [충돌 원문](portfolio/copilot-conflict.png)에서 원복을 촉발한 구간과 당시의 규정 버전을 대조합니다. 승인 시점에 열었던 원문과 원복 시점의 원문은 다를 수 있습니다.
+
+[시점 비교의 의미](design/POLICY_TRACE.md) · [검토 권한과 이력](design/COPILOT_REVIEW_CONTINUITY.md) · [세 가지 Chrome 시나리오](design/COPILOT_DECISION_EVIDENCE.md#브라우저-재현)
 
 ## 웹 승인함 v1
 

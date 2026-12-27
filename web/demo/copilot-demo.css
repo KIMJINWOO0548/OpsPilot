@@ -68,11 +68,11 @@ body { margin: 0; background: #fafafa; }
 .pd-requests { display: grid; gap: 10px; }
 .pilot nav button { display: block; padding: 16px 24px; width: 100%; border-radius: 0; }
 .pilot nav button[data-pressed] { transform: none; background: #e4e4e7; }
-.pilot nav [aria-current=true] { background: #efeff1; }
+.pilot nav [aria-current=true] { background: white; box-shadow: inset 3px 0 var(--ink); }
 .pilot nav span { font-size: 13px; color: var(--sub); gap: 5px; }
 .pilot nav span::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #d97706; }
 .pilot nav span[data-approved=true]::before { background: #16a34a; }
-.pilot nav span code { margin-left: auto; font-size: 12px; }
+.pilot nav span code { margin-left: auto; font-size: 13px; }
 .pilot nav strong { margin: 10px 0 5px; font-size: 16px; }
 .pilot nav p { font-size: 14px; white-space: normal; text-wrap: pretty; }
 .pd-analysis { padding: 28px 30px; }
@@ -89,7 +89,7 @@ body { margin: 0; background: #fafafa; }
 .pd-points li:last-child::after { background: var(--ink); border-color: var(--ink); }
 .pd-points li>div, .pd-list div, .pd-receipt div, .pd-checks strong { display: flex; align-items: center; justify-content: space-between; }
 .pd-points li>div + div { margin-top: 10px; }
-.pd-points code { white-space: pre; font-size: 12px; }
+.pd-points code { white-space: nowrap; font-size: 13px; }
 .pd-points span { font-size: 16px; }
 .pd-points button, .pd-receipt button { font-size: 14px; line-height: 20px; padding: 6px 10px; border: 1px solid var(--line); }
 .pd-points li[data-selected=true] button, .pilot .pd-action:not(:disabled) { background: var(--ink); color: white; }
@@ -118,16 +118,23 @@ body { margin: 0; background: #fafafa; }
 .pd-list dd { display: flex; align-items: center; gap: 6px; }
 .pd-list svg, .pd-run svg:not(button svg), .pilot[data-step=export] .pd-receipt button { color: var(--accent); }
 .pd-checks { margin: 16px 0; padding-top: 14px; border-top: 1px solid var(--line); }
-.pd-checks strong { margin-bottom: 6px; }
+.pd-checks > strong { margin-bottom: 6px; }
 .pd-checks button { height: 34px; font-size: 14px; }
 .pd-checks button span { display: grid; place-items: center; color: white; width: 17px; height: 17px; border: 1px solid #a1a1aa; border-radius: 4px; }
 .pd-checks button[aria-checked=true] span { background: var(--ink); border-color: var(--ink); }
 .pd-conditions, .pd-run { padding: 14px; border-radius: 10px; background: var(--bg); }
+.pd-checks .pd-conditions { margin: 12px 0 7px; }
+.pd-limit, .pd-confirm, .pd-limit span { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.pd-limit code { text-align: center; width: 62px; height: 32px; line-height: 30px; border: 1px solid #85858f; background: white; color: var(--ink); border-radius: 6px; }
+.pd-limit code[data-hover] { border-color: var(--ink); outline: 1px solid var(--ink); }
+.pd-confirm[data-changed=true] small, .pilot[data-step=due] .pd-run p { color: #92400e; font-weight: 650; }
+.pilot[data-step=due] .pd-run .pd-track i { background: #b45309; color: #b45309; }
+.pilot[data-step=due] .pd-run .pd-track i::after { background: currentColor; }
 .pd-track { height: 2px; background: #d4d4d8; margin: 14px 0; }
 .pd-track i { position: relative; display: block; background: var(--ink); height: 100%; min-width: 8px; transition: width 75ms linear; }
 .pd-track i::before, .pd-track i::after { content: ''; width: 8px; height: 8px; border-radius: 50%; position: absolute; top: -3px; left: 0; border: 2px solid; background: white; box-sizing: border-box; }
 .pd-track i::after { left: auto; right: 0; background: var(--ink); }
-.pilot:is([data-step=active],[data-step=approved],[data-step=rollback],[data-step=export]) .pd-conditions { margin: 24px 0; }
+.pd-review > .pd-conditions { margin: 24px 0; }
 .pd-run { margin-top: 15px; padding: 20px; }
 .pd-run>strong { font-size: 20px; }
 .pd-run p { margin: 7px 0 19px; }
@@ -145,48 +152,46 @@ body { margin: 0; background: #fafafa; }
 
 .ss-stage[data-layout='compact'] .pilot {
   grid-template-rows: 43px 1fr 69px;
-  font-size: 14px;
+  font-size: 15px;
   & header { padding: 0 14px; font-size: 16px; }
   & header b { width: 24px; height: 24px; }
-  & header span { margin-left: 4px; font-size: 13px; }
-  & small { font-size: 12px; }
+  & header span { margin-left: 4px; font-size: 15px; }
+  & small, & code, & .pd-meta, & .pd-pass, & .pd-receipt div, & .pd-receipt button { font-size: 15px; }
+  & header small { font-size: 13px; }
   & .pd-workspace { grid-template-columns: 1fr; grid-template-rows: 52px auto 1fr; }
   & nav { display: grid; align-items: center; padding: 0 12px; border: none; border-bottom: 1px solid var(--line); }
   & .pd-requests { grid-template-columns: 1fr 1fr; }
   & nav :is(h3,p,span), & .pd-search, & .pd-context, & .pd-reason, & footer div { display: none; }
   & nav button { padding: 6px; border: 1px solid transparent; border-radius: 7px; }
-  & nav [aria-current=true] { background: white; border-color: #d4d4d8; }
-  & nav strong { margin: 0; justify-content: center; font-size: 14px; }
-  & .pd-analysis, & .pd-review { padding: 14px 12px; }
-  & .pd-analysis h2 { margin-bottom: 12px; font-size: 18px; }
-  & .pd-sub { padding: 7px; font-size: 13px; }
-  & .pd-points li { padding: 15px 0 0 16px; }
-  & .pd-points li::before, & .pd-points li::after { top: 21px; }
+  & nav [aria-current=true] { background: var(--bg); border-color: #d4d4d8; box-shadow: inset 0 -2px var(--ink); }
+  & nav strong { margin: 0; justify-content: center; font-size: 15px; }
+  & .pd-analysis, & .pd-review { padding: 12px; }
+  & .pd-analysis h2 { margin-bottom: 10px; font-size: 18px; }
+  & .pd-sub { padding: 6px; font-size: 15px; }
+  & .pd-points li { padding: 10px 0 0 16px; }
+  & .pd-points li::before, & .pd-points li::after { top: 16px; }
   & .pd-points li>div + div { margin-top: 4px; }
-  & .pd-points code { font-size: 11px; }
-  & .pd-points span { font-size: 14px; }
-  & .pd-points button { padding: 4px 7px; font-size: 12px; }
+  & .pd-points code { font-size: 15px; white-space: pre-line; }
+  & .pd-points span { font-size: 15px; }
+  & .pd-points button { padding: 4px 7px; font-size: 15px; white-space: nowrap; }
   & .pd-review { border: 0; border-top: 1px solid var(--line); }
   & .pd-review h2 { margin: 12px 0; font-size: 18px; }
   & .pd-review h3, & .pd-analysis h3 { font-size: 15px; }
   & .pd-source { padding: 0; border: 0; }
   & .pd-source cite, & .pd-source ~ button { display: none; }
-  & .pd-source blockquote { font-size: 14px; padding: 8px; margin-top: 8px; }
+  & .pd-source blockquote { font-size: 15px; padding: 8px; margin-top: 8px; }
   & .pd-source ~ h2 { margin: 9px 0 0; font-size: 16px; }
   & .pd-change { margin: 8px 0 0; }
-  & .pd-change div { padding: 7px 10px; font-size: 12px; }
+  & .pd-change div { padding: 7px 10px; font-size: 15px; }
   & .pd-change strong { font-size: 16px; margin: 0; }
   & .pd-checks { margin: 0 0 10px; padding-top: 8px; }
-  & .pd-checks button { height: 30px; }
-  & .pd-conditions { padding: 9px; }
+  & .pd-checks button { height: 30px; font-size: 15px; }
+  & .pd-checks .pd-conditions { padding: 9px; margin: 5px 0; }
   & .pd-track { margin: 10px 3px; }
   & .pd-action { height: 38px; }
-  & .pd-conditions { margin-bottom: 10px; }
   & .pd-source .pd-meta { display: flex; margin-top: 9px; }
-  & .pd-analysis .pd-list, & .pd-review .pd-list, & .pd-review>p, & .pd-review .pd-conditions { display: none; }
+  & .pd-analysis .pd-list, & .pd-review>p, & .pd-review > .pd-conditions { display: none; }
   &[data-step=compare] .pd-hold + .pd-reason { display: block; }
-  &:is([data-step=impact],[data-step=checked]) .pd-conditions { display: block; }
-  &:is([data-step=approved],[data-step=active],[data-step=rollback],[data-step=export]) .pd-review .pd-list { display: block; }
   & .pd-review .pd-list div { padding: 5px 0; }
   & .pd-run { padding: 15px; }
   & .pd-run p { margin-bottom: 14px; }

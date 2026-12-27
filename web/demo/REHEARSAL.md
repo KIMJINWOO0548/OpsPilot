@@ -31,11 +31,15 @@ node web/demo/render.mjs "$out" --film
 | 마크 | 확인할 내용 |
 | --- | --- |
 | `compare`, `source` | 센서 진단, 수동 점검, 현장 점검의 순서와 SOP-A103 v3 인용. 이 요청에는 조건부 승인 버튼이 없습니다. |
-| `impact`, `checked` | 읽기 권한 요청으로 전환한 뒤 필수 확인 0/3과 3/3에서 버튼의 잠금 상태가 다릅니다. |
-| `approved`, `active` | 조건부 승인과 카나리 시작이 분리됩니다. 실제 30초의 적용 시간을 영상에서는 압축합니다. |
-| `rollback`, `export`, `complete` | 권한 회수와 원복 영수증, PDF 저장 안내를 보여 주고 첫 장면으로 돌아옵니다. |
+| `impact`, `verified` | 별도 읽기 권한 요청의 변경 범위를 확인합니다. 60초 조건으로 필수 확인이 0/3에서 3/3으로 바뀝니다. |
+| `changed`, `checked` | 커서로 60초를 30초로 고칩니다. 원복 확인이 풀리며 2/3에서 승인이 잠깁니다. 새 조건을 확인한 뒤 3/3으로 돌아옵니다. |
+| `approved`, `active` | 조건부 승인과 카나리 시작을 분리합니다. 10초 단위 집계를 사용하며 영상에서는 대기 시간을 압축합니다. |
+| `due` | 09시 45분 30초에 기한이 지났습니다. 워커가 처리하기 전까지 읽기 권한은 남아 있고 원복 영수증도 없습니다. |
+| `rollback`, `export`, `complete` | 09시 45분 32초에 권한을 회수하고 원복 영수증과 PDF 저장 안내를 보여 줍니다. 첫 장면으로 돌아옵니다. |
 
-렌더러는 390px과 1080px에서 장면 순서, 화면 넘침, 주요 문구와 제어 상태, 모션 감소 미리보기를 확인합니다. `timeline.json`에 데스크톱 마크별 시간을 남깁니다. 프레임과 장면별 PNG는 임시 출력 폴더에 보관하고 검토한 `opspilot-web-demo.mp4`, `opspilot-web-demo.gif`, `opspilot-web-preview.png`, `opspilot-web-preview-mobile.png`만 [시연 자료](../../docs/portfolio/)에 반영합니다.
+렌더러는 390px과 1080px에서 12개 마크의 순서, 화면 넘침과 자막 겹침, 조건 변경 전후의 승인 잠금, 원복 전후의 권한과 영수증, 모션 감소 미리보기를 확인합니다. `timeline.json`에 데스크톱 마크별 시간을 남깁니다. 프레임과 장면별 PNG는 임시 출력 폴더에 보관하고 검토한 `opspilot-web-demo.mp4`, `opspilot-web-demo.gif`, `opspilot-web-preview.png`, `opspilot-web-preview-mobile.png`만 [시연 자료](../../docs/portfolio/)에 반영합니다.
+
+시연에 쓰인 2초의 원복 지연은 설명용입니다. 실제 원복 시각은 워커가 처리한 영수증으로 확인합니다. [같은 규정 정정을 실제 API와 Chrome에서 재현하기](../../docs/design/COPILOT_DECISION_EVIDENCE.md#브라우저-재현)
 
 ## 키트와 추가 점검
 

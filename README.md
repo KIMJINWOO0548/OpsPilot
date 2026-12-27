@@ -2,21 +2,23 @@
 
 **OpsPilot-X는 운영팀이 변경 요청의 근거를 확인하고, 적용할 범위와 시간을 결정하는 AI 거버넌스 콘솔입니다.** 코파일럿은 변경 영향과 위험 등급, 권고 사유를 보여 줍니다. 승인 여부는 요청자와 다른 검토자가 결정합니다.
 
-[28초 시연 MP4](docs/portfolio/opspilot-web-demo.mp4) · [데스크톱 미리보기](docs/portfolio/opspilot-web-preview.png) · [모바일 미리보기](docs/portfolio/opspilot-web-preview-mobile.png) · [실행하기](#실행하기) · [Windows 다운로드](https://github.com/KIMJINWOO0548/OpsPilot/releases/latest)
+[36초 시연 MP4](docs/portfolio/opspilot-web-demo.mp4) · [데스크톱 미리보기](docs/portfolio/opspilot-web-preview.png) · [모바일 미리보기](docs/portfolio/opspilot-web-preview-mobile.png) · [실행하기](#실행하기) · [Windows 다운로드](https://github.com/KIMJINWOO0548/OpsPilot/releases/latest)
 
 [![운영 코파일럿에서 세 시점의 점검 규정을 비교하고 별도의 임시 권한 요청을 승인한 뒤 자동 원복과 영수증을 확인하는 합성 시연](docs/portfolio/opspilot-web-demo.gif)](docs/PORTFOLIO_DEMO.md)
 
-*Stageshow로 구성한 v2 합성 시연입니다. 점검 지침이 바뀐 요청은 보류를 권고합니다. 별도의 읽기 권한 요청은 검토자가 조건부 승인하고 모의 실행합니다. 30초 후 권한이 회수되는 과정은 빠르게 재생합니다.*
+*Stageshow 합성 시연입니다. 첫 요청에서는 뒤늦게 기록된 규정 정정을 확인합니다. 두 번째 요청에서는 임시 읽기 권한의 원복 기준을 60초에서 30초로 줄이고 다시 확인합니다. 영상 속 워커는 적용 후 32초에 권한을 회수합니다. 대기 시간은 압축했습니다.*
 
 ## 운영 코파일럿 v2
 
 | 검토할 질문 | 콘솔에서 확인할 내용 |
 | --- | --- |
 | 요청 이후 규정이 바뀌었나요? | [세 시점의 판정과 인용 원문](docs/design/POLICY_TRACE.md)을 대조해 뒤늦게 기록된 정정과 이후 발효된 지침을 구분합니다. |
-| 누가 영향을 받나요? | 설정, 읽기 권한, 등록된 데이터 변경의 전후 값과 영향 범위를 계산합니다. [고위험 요청](docs/portfolio/copilot-review.png)은 필수 항목 세 개를 확인할 때까지 승인이 잠깁니다. |
-| 언제 원복되나요? | [승인 조건](docs/portfolio/copilot-narrow.png)에 따라 적용 시간 만료나 임계치 초과 시 워커가 모의 변경을 원복합니다. [원복 사유와 관측 기록](docs/portfolio/copilot-rollback.png)을 JSON과 PDF로 대조할 수 있습니다. |
+| 무엇이 바뀌나요? | 변경 전후 값, 최근 실행 이력과 [의존 작업까지 이어지는 경로](docs/portfolio/copilot-dependencies.png)를 확인합니다. 같은 값을 다시 적용하는 요청은 보류합니다. |
+| 누가 검토를 이어가나요? | **내 담당**에서 [인계 사유와 회수한 승인](docs/portfolio/copilot-handover.png)을 확인합니다. 인계된 요청의 영향도는 작성자와 현재 담당자만 다시 계산할 수 있습니다. |
+| 조건을 바꾸면 어떻게 되나요? | [고위험 요청](docs/portfolio/copilot-review.png)은 세 항목을 모두 확인해야 승인할 수 있습니다. [원복 조건](docs/portfolio/copilot-narrow.png)을 바꾸면 해당 확인만 풀립니다. |
+| 실제로 원복됐나요? | 워커가 처리한 [완료 시각과 실제 적용 시간](docs/portfolio/copilot-rollback.png)을 확인합니다. 충돌 관측 당시 인용이 기록돼 있고 지금도 열람할 수 있다면 [원문](docs/portfolio/copilot-conflict.png)과 JSON·PDF를 대조할 수 있습니다. |
 
-**v2는 별도 SQLite 파일을 사용하는 로컬 합성 환경에서만 실행합니다.** 승인 후 같은 검토자가 **카나리 시작**을 눌러야 모의 대상에 적용됩니다. [합성 작업공간 준비](docs/DEPLOYMENT.md#로컬-코파일럿-합성-작업공간) · [실제 화면과 시연 순서](docs/PORTFOLIO_DEMO.md) · [Stageshow 재생 및 제작](web/demo/REHEARSAL.md)
+**v2는 별도 SQLite 파일을 사용하는 로컬 합성 환경에서만 실행합니다.** 승인자가 같은 세션에서 **카나리 시작**을 눌러야 워커가 모의 대상에 적용합니다. 워커를 멈추면 기한이 지나도 원복이 늦어집니다. [합성 작업공간 준비](docs/DEPLOYMENT.md#로컬-코파일럿-합성-작업공간) · [실제 화면과 시연 순서](docs/PORTFOLIO_DEMO.md) · [Stageshow 재생 및 제작](web/demo/REHEARSAL.md)
 
 ## 기본 콘솔 v1
 
