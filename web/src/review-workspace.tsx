@@ -106,7 +106,7 @@ export function ReviewWorkspace(props: Props) {
   const canDecide = props.canDecide && !conflict && sourcesVerified;
   const canExecute = props.canExecute && !conflict && sourcesVerified;
   const needsSources = (props.canDecide || props.canExecute) && !sourcesVerified && !props.detailLoading;
-  const outcome = selected ? (needsSources ? {title:'인용 원문 확인 필요',
+  const outcome = selected ? (needsSources && !conflict ? {title:'인용 원문 확인 필요',
     message:'원문을 모두 확인할 수 없습니다. 새로고침해 검증 상태를 확인하세요.',tone:'warn' as const} :
     verdict(selected, guidance, canDecide, conflict)) : null;
   const context = selected?.review_context ?? selected?.comparison_context;
@@ -118,7 +118,7 @@ export function ReviewWorkspace(props: Props) {
   const checks = [
     {title: '권한', value: canDecide || canExecute, fail: false, detail: canDecide || canExecute ? '현재 계정 조치 가능' : '현재 계정 조치 제한'},
     {title: '시점', value: !!context, fail: false, detail: context ? '업무 유효 시점과 관측 시점 고정' : '저장된 검토 시점 미확인'},
-    {title: '인용', value: documents.length > 0, fail: false, detail: documents.length ? `검증된 원문 ${documents.length}건` : '검증된 원문 미확인'},
+    {title: '인용', value: sourcesVerified, fail: false, detail: `검증된 원문 ${documents.length}건 / 인용 ${citedCount}건`},
     {title: '잠금', value: outcome?.tone === 'pass', fail: outcome?.tone === 'fail', detail: outcome?.title},
   ];
 
@@ -191,10 +191,41 @@ export function ReviewWorkspace(props: Props) {
         {props.error && <div className="review-error" role="alert"><ReviewIcon name="alert"/><span>{props.error}</span>
           <button type="button" onClick={props.onDismissError} aria-label="오류 닫기"><ReviewIcon name="x"/></button></div>}
         {selected && outcome ? <>
-          <section className="review-card review-verdict" aria-labelledby="review-verdict-title">
+          <div className="review-brief">
+          <section className="review-card review-action" aria-labelledby="review-action-title">
+            <div className="review-card-heading"><ReviewIcon name="inbox"/><h2 id="review-action-title">요청 요약</h2></div>
+            <p className="review-action-title">{selected.asset_id && <><code>{selected.asset_id}</code> · </>}
+              {selected.action ? actionLabel(selected.action) : '열람 가능한 조치가 없습니다.'}</p>
+            <div className="review-summary-meta">
+              {selected.owner_user && <span>작성자 <strong>{selected.owner_user}</strong></span>}
+              {selected.review_due_at && <span>검토 기한 <time dateTime={selected.review_due_at}>{formatTime(selected.review_due_at)} KST</time></span>}
+              {selected.assigned_approver && <span>검토 담당 <strong>{selected.assigned_approver}</strong></span>}
+            </div>
+          </section>
+
+          <section className="review-card review-evidence" aria-labelledby="review-evidence-title">
+            <div className="review-card-heading"><ReviewIcon name="file"/><h2 id="review-evidence-title">근거 문서</h2>
+              {sourcesVerified && <span className="review-document-count">{documents.length}건</span>}</div>
+            {!sourcesVerified && (props.detailLoading ? <p>인용 원문 확인 중…</p> : <>
+              <span className="review-check" data-tone="warn"><ReviewIcon name="alert"/>{citedCount ? '원문 확인 필요' : '근거 없음'}</span>
+              <p>{citedCount ? '연결된 인용 중 확인할 수 없는 원문이 있습니다.' : '현재 계정으로 확인한 인용이 없습니다.'}</p>
+            </>)}
+            {!!documents.length && <>
+              <p className="review-action-reason">{documents[0].quote || documents[0].text}</p>
+              <div className="review-citations" aria-label="검증된 인용">{documents.map(document => <button
+                type="button" key={document.evidence_id} className="review-chip" aria-label={`검증된 인용 · ${document.source_id} ${document.locator}`}
+                onClick={() => setCitationNavigation(previous => ({id: document.evidence_id, sequence: previous.sequence + 1}))}>
+                <ReviewIcon name="check" size={13}/>검증된 인용 <code>{document.source_id}</code><ReviewIcon name="arrow" size={12}/>
+              </button>)}</div>
+            </>}
+          </section>
+
+          <section className="review-card review-verdict" aria-labelledby="review-risk-heading">
+            <div className="review-card-heading"><ReviewIcon name="shield"/><h2 id="review-risk-heading">위험도</h2>
+              <span className="review-document-count">등급 미산정</span></div>
             <div className="review-verdict-heading"><span className="review-verdict-mark" data-tone={outcome.tone}>
               <ReviewIcon name={outcome.tone === 'pass' ? 'shield' : outcome.tone === 'fail' ? 'lock' : 'alert'} size={25}/></span>
-              <div className="review-verdict-copy"><h2 id="review-verdict-title">{outcome.title}</h2><p>{outcome.message}</p></div>
+              <div className="review-verdict-copy"><h3 id="review-verdict-title">{outcome.title}</h3><p>{outcome.message}</p></div>
             </div>
             <div className="review-checks" aria-label="판정 체크 항목">{checks.map(check => <span key={check.title}
               className="review-check" data-tone={check.fail ? 'fail' : check.value ? 'pass' : 'warn'} title={check.detail}>
@@ -205,17 +236,7 @@ export function ReviewWorkspace(props: Props) {
               현재 근거 재조사 <ReviewIcon name="arrow"/></button>}
           </section>
 
-          <section className="review-card review-action" aria-labelledby="review-action-title">
-            <div className="review-card-heading"><ReviewIcon name="file"/><h2 id="review-action-title">AI 제안 조치</h2></div>
-            <p className="review-action-title">{selected.action ? actionLabel(selected.action) : '열람 가능한 조치가 없습니다.'}</p>
-            <p className="review-action-reason">{documents[0]?.quote ?? documents[0]?.text ?? (selected.citations?.length ?
-              '초안에 연결된 인용의 원문을 확인할 수 없습니다.' : '현재 계정으로 표시할 수 있는 인용 근거가 없습니다.')}</p>
-            {!!documents.length && <div className="review-citations" aria-label="검증된 인용">{documents.map(document => <button
-              type="button" key={document.evidence_id} className="review-chip" aria-label={`검증된 인용 · ${document.source_id} ${document.locator}`}
-              onClick={() => setCitationNavigation(previous => ({id: document.evidence_id, sequence: previous.sequence + 1}))}>
-              <ReviewIcon name="check" size={13}/>검증된 인용 <code>{document.source_id}</code><ReviewIcon name="arrow" size={12}/>
-            </button>)}</div>}
-          </section>
+          </div>
 
           <details className="review-card review-diff" key={`${selected.proposal_id}:diff`}>
             <summary><span><ReviewIcon name="history"/><strong>규정 시점 비교</strong></span><ReviewIcon name="chevron" size={15}/></summary>

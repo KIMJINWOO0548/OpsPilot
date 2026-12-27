@@ -38,21 +38,29 @@ function Decision({event}: {event: ReviewEvent}) {
   </li>;
 }
 
-export function ReviewHistory({history}: {history: CopilotDetail['reviewHistory']}) {
-  if (!history?.items.length) return null;
-  const [latest] = history.items;
-  const showReason = latest.reason && ['HANDOVER', 'DEFER', 'REJECT'].includes(latest.kind);
-  return <details className="review-events" open={!!showReason}>
+export function ReviewHistory({detail}: {detail: CopilotDetail}) {
+  const history = detail.reviewHistory;
+  const count = history?.items.length ?? 0;
+  const computed = detail.dryRun?.computedAt;
+  return <details className="review-events" open>
     <summary>
       <ReviewIcon name="history" size={16}/>
-      검토 이력
-      <span>{eventLabel[latest.kind]} · {history.items.length}건{history.truncated && ' 이상'}</span>
+      감사 로그
+      <span>{count ? `검토 ${count}건${history?.truncated ? ' 이상' : ''}` : '최신순'}</span>
       <ReviewIcon name="chevron" size={15}/>
     </summary>
-    <ol aria-label="검토 이력">
+    {!!history?.items.length && <ol aria-label="검토 이력">
       {history.items.map(event => <Decision key={event.reviewVersion} event={event}/>)}
+    </ol>}
+    <ol className="review-origins" aria-label="요청 기록">
+      {computed && <li><strong>영향도 계산</strong>
+        <time className="review-mono" dateTime={computed}>{approvalTime(computed)} KST</time>
+      </li>}
+      <li><strong>요청 등록</strong>{detail.requesterRef && <span>{detail.requesterRef}</span>}
+        <time className="review-mono" dateTime={detail.createdAt}>{approvalTime(detail.createdAt)} KST</time>
+      </li>
     </ol>
-    <p className="copilot-note">현재 계산과 연결된 {history.truncated ? '최근 20건의 ' : ''}기록입니다. 사유와 승인 조건은 권한이 확인된 담당자에게만 보입니다.</p>
+    {count > 0 && <p className="copilot-note">현재 계산과 연결된 {history?.truncated ? '최근 20건의 ' : ''}검토 기록입니다. 사유와 승인 조건은 권한이 확인된 담당자에게만 보입니다.</p>}
   </details>;
 }
 

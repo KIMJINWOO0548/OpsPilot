@@ -157,6 +157,19 @@ export function ReviewInspector({documents, audits, receiptId, receiptVerified, 
           </ol> : <p className="review-empty">기록된 검토 이력이 없습니다.</p>}
         </section>
       </div>
+      {tab === 'source' && <section className="review-audit-timeline" aria-label="감사 로그">
+        <header className="review-source-heading"><h2><ReviewIcon name="history"/>감사 로그</h2>
+          {audits.length > 0 && <button type="button" className="review-link" onClick={event => {
+            event.currentTarget.closest('.review-inspector')?.querySelector<HTMLButtonElement>('[data-inspector-tab="history"]')?.focus();
+            setSelection({tab:'history', navigation:citationNavigation});
+          }}>전체 이력 <ReviewIcon name="arrow"/></button>}</header>
+        {audits.length > 0 ? <ol className="review-history">
+          {audits.slice(-4).reverse().map((audit, index) => <li className="review-history-event" key={`${audit.logged_at}-${index}`}>
+            <strong>{auditLabels[audit.kind] ?? label(audit.kind)}</strong>
+            <small>{typeof audit.actor === 'string' && <>{audit.actor} · </>}<InspectorTime value={audit.logged_at}/></small>
+          </li>)}
+        </ol> : <p>표시할 감사 기록이 없습니다.</p>}
+      </section>}
       <section className="review-card review-receipt-card" aria-label="영수증">
         <header className="review-source-heading"><h2><ReviewIcon name="receipt" size={16}/>영수증</h2></header>
         {showReceipt && receiptId ? <>

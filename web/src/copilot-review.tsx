@@ -117,7 +117,7 @@ function ConditionsForm({detail, busy, onCommand}: Pick<Args, 'detail' | 'busy' 
         {matches ? '확인한 원복 조건 보기' : '원복 조건 검토하기'}
       </button>}
     </fieldset>}
-    <form ref={form} className="copilot-review-form copilot-conditions" onSubmit={submit}
+    <form id="copilot-approval-form" ref={form} className="copilot-review-form copilot-conditions" onSubmit={submit}
     onInput={event => setConditions(conditionsFrom(event.currentTarget))}>
     <fieldset disabled={!editable}>
       <legend>조건부 승인 설정</legend>
@@ -146,11 +146,10 @@ function ConditionsForm({detail, busy, onCommand}: Pick<Args, 'detail' | 'busy' 
           <span>{checklistNames[bounds.id]}</span>
         </label>
       </div>}
-      <div className="copilot-form-footer"><button className="copilot-primary" type="submit" disabled={locked}>
-        <ReviewIcon name={locked ? 'lock' : 'check'} size={15}/>조건부 승인
-      </button></div>
     </fieldset>
     </form>
+    <DecisionBar detail={detail} busy={busy} onCommand={onCommand} conditional locked={locked}
+      hint={invalid ? '입력 오류 확인' : checklist && !matches ? `필수 확인 ${count}/${checklist.items.length}` : undefined}/>
   </>;
 }
 
@@ -161,7 +160,7 @@ function AdditionalActions({actions, busy, onCommand}: {actions: Command[]; busy
     const action = String(form.get('action')) as Command;
     if (!actions.includes(action)) return;
     const reason = String(form.get('reason') ?? '').trim();
-    if (action === 'REJECT' || action === 'DEFER') onCommand({path: 'decision', payload: {action, reason}});
+    if (action === 'DEFER') onCommand({path: 'decision', payload: {action, reason}});
     else if (action === 'HANDOVER') onCommand({path: 'handover', payload: {assigneeRef: String(form.get('assigneeRef') ?? '').trim(), reason}});
     else if (action === 'RESTART_REVIEW') onCommand({path: 'restart-review', payload: {reason}});
     else onCommand({path: action === 'CANCEL' ? 'cancel' : 'reopen', payload: {reason}});
@@ -189,18 +188,85 @@ type Args = {
   onSource: (event: MouseEvent<HTMLButtonElement>, pin: SourcePin) => void;
 };
 
+export function ReviewBriefs({detail, onSource}: Pick<Args, 'detail' | 'onSource'>) {
+  const current = detail.policyTrace?.current;
+  const risk = detail.executionId ? null : detail.riskAssessment;
+  const pins = current?.pins ?? detail.dryRun?.scenarioFindings[0]?.pins ?? [];
+  const hidden = detail.dryRunStatus === 'REVIEW_REFRESH_REQUIRED' || (detail.executionId && !detail.dryRun);
+  return <>
+    <section className="decision-card decision-docs">
+      <h3><ReviewIcon name="file" size={16}/>근거 문서</h3>
+      {pins.length ? pins.map(pin =>
+        <button key={pin.pinId} type="button" className="copilot-quiet"
+          aria-label={`원문 열기 ${pin.sourceId} · v${pin.sourceVersion} · ${pin.locator}`}
+          onClick={event => onSource(event, pin)}>
+          <strong>{pin.sourceId} · v{pin.sourceVersion}</strong><ReviewIcon name="arrow" size={15}/>
+        </button>) : hidden ? <strong>열람 제한</strong> : <span className="copilot-missing">근거 없음</span>}
+      {pins.length > 0 && <p>{current ? '현재 규정' : '요청 시점'} · {pins.map(pin => pin.locator).join(', ')}</p>}
+    </section>
+    <section className="decision-card decision-risk" data-risk-level={risk?.riskLevel}>
+      <h3><ReviewIcon name="shield" size={16}/>위험도</h3>
+      {risk ? <>
+        <strong><i aria-hidden="true"/>{risk.riskLevel === 'High' ? '고위험' : risk.riskLevel === 'Medium' ? '중위험' : '저위험'}</strong>
+        <p>{recommendationNames[risk.recommendation]}</p>
+        {!risk.keyEvidence.length && <span className="copilot-missing">근거 없음</span>}
+      </> : <strong>{detail.executionId ? '실행 기록 참고' : hidden ? '열람 제한' : '평가 전'}</strong>}
+    </section>
+  </>;
+}
+
+type DecisionBarProps = Pick<Args, 'detail' | 'busy' | 'onCommand'> & {
+  conditional?: boolean; locked: boolean; hint?: string;
+};
+
+function DecisionBar({detail, busy, onCommand, conditional, locked, hint}: DecisionBarProps) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [reason, setReason] = useState('');
+  const canReject = reviewActionAvailable(detail, 'REJECT');
+  if (!canReject && locked && !conditional) return null;
+  return <>
+    <div className="copilot-decision-bar" role="group" aria-label="승인 결정">
+      <span className="decision-ref">#{detail.id.slice(0, 8)}{hint && <span>{hint}</span>}</span>
+      {canReject && <button type="button" className="copilot-quiet" disabled={busy}
+        onClick={() => dialog.current?.showModal()}>반려</button>}
+      <button type={conditional ? 'submit' : 'button'} className="copilot-primary" disabled={locked || busy}
+        form={conditional ? 'copilot-approval-form' : undefined}
+        onClick={conditional ? undefined : () => onCommand({path: 'decision', payload: {action: 'APPROVE'}})}>
+        <ReviewIcon name={locked ? 'lock' : 'check'} size={16}/>{conditional ? '조건부 승인' : '승인'}
+      </button>
+    </div>
+    {canReject && <dialog className="copilot-reject" ref={dialog} aria-labelledby="copilot-reject-title">
+      <form onSubmit={event => {
+        event.preventDefault();
+        if (busy || !reason.trim() || !reviewActionAvailable(detail, 'REJECT')) return;
+        dialog.current?.close();
+        onCommand({path: 'decision', payload: {action: 'REJECT', reason: reason.trim()}});
+      }}>
+        <h2 id="copilot-reject-title">요청 반려 · #{detail.id.slice(0, 8)}</h2>
+        <p>{detail.spec.reason}</p>
+        <label>반려 사유<textarea autoFocus rows={3} required maxLength={1000} value={reason}
+          onChange={event => setReason(event.target.value)}/></label>
+        <div className="copilot-form-footer">
+          <button type="button" className="copilot-quiet" onClick={() => dialog.current?.close()}>취소</button>
+          <button type="submit" className="copilot-primary" disabled={busy || !reason.trim()}>반려 기록</button>
+        </div>
+      </form>
+    </dialog>}
+  </>;
+}
+
 export function CopilotReview({detail, phase, busy, onCommand, onSource}: Args) {
   // A new simulation against a changed target cannot describe a past approval.
   const risk = detail.executionId ? null : detail.riskAssessment;
   const approval = detail.approval;
-  const actions = (Object.keys(commandNames) as Command[]).filter(action => reviewActionAvailable(detail, action));
+  const actions = (Object.keys(commandNames) as Command[]).filter(action => action !== 'REJECT' && reviewActionAvailable(detail, action));
   const canCheck = reviewActionAvailable(detail, 'CHECKLIST');
+  const conditional = risk?.recommendation === 'APPROVE_WITH_CONDITIONS' &&
+    (canCheck || reviewActionAvailable(detail, 'APPROVE_WITH_CONDITIONS'));
 
   return <section className="copilot-card copilot-review-panel" aria-labelledby="copilot-review-title">
     <header className="copilot-card-heading"><h2 id="copilot-review-title" tabIndex={-1}>
       <ReviewIcon name={approval ? 'receipt' : 'shield'} size={18}/>{approval ? '승인 기록' : '승인 검토'}</h2>
-      {risk && <span className="copilot-tag" data-risk-level={risk.riskLevel}>
-        <i aria-hidden="true"><i/><i/><i/></i>{risk.riskLevel === 'High' ? '고위험' : risk.riskLevel === 'Medium' ? '중위험' : '저위험'}</span>}
     </header>
     {!approval && detail.assigneeRef && <p className="copilot-note">검토 담당자 {detail.assigneeRef}</p>}
     {!risk && !approval && <p className="copilot-note">{detail.executionId ? '현재 권한으로 승인 근거를 확인할 수 없습니다.' :
@@ -209,7 +275,7 @@ export function CopilotReview({detail, phase, busy, onCommand, onSource}: Args) 
       '현재 권한과 요청 상태에서는 검토를 진행할 수 없습니다.'}</p>}
     {risk && <>
       <div className="copilot-verdict"><ReviewIcon name={risk.recommendation === 'HOLD' ? 'lock' : 'spark'} size={21}/>
-        {recommendationNames[risk.recommendation]}</div>
+        판정 근거</div>
       {risk.keyEvidence.length > 0 && <ul className="copilot-review-evidence" aria-label="핵심 근거">
         {risk.keyEvidence.slice(0, 3).map(({reasonCode, description, pin}, index) => <li key={`${reasonCode}:${index}`}>
           <span>{description}</span>{pin && <button type="button" className="copilot-quiet" onClick={event => onSource(event, pin)} aria-label={`원문 열기 ${pin.sourceId}`}>
@@ -218,18 +284,16 @@ export function CopilotReview({detail, phase, busy, onCommand, onSource}: Args) 
       </ul>}
       {risk.requiredConditions.length > 0 && <p className="copilot-note copilot-requirements"><ReviewIcon name="shield" size={15}/>{risk.requiredConditions.map(code => conditionNames[code] ?? code).join(' · ')}</p>}
       {detail.state === 'REVIEW_PENDING' && detail.reviewGate === 'CHECKLIST_REQUIRED' && !canCheck && <p className="copilot-note">독립 승인자의 항목별 확인이 필요합니다.</p>}
-      {detail.state === 'REVIEW_PENDING' && risk.recommendation === 'APPROVE' && <>
-        <RollbackSummary conditions={defaultConditions}/>
-        <button className="copilot-primary" type="button" disabled={busy || !reviewActionAvailable(detail, 'APPROVE')}
-          onClick={() => onCommand({path: 'decision', payload: {action: 'APPROVE'}})}>승인</button>
-      </>}
+      {detail.state === 'REVIEW_PENDING' && risk.recommendation === 'APPROVE' && <RollbackSummary conditions={defaultConditions}/>}
       {detail.state === 'REVIEW_PENDING' && risk.recommendation === 'APPROVE_WITH_CONDITIONS' && risk.riskLevel !== 'High' &&
         !reviewActionAvailable(detail, 'APPROVE_WITH_CONDITIONS') && <p className="copilot-note">독립 승인자가 적용 시간과 원복 조건을 설정합니다.</p>}
-      {detail.state === 'REVIEW_PENDING' && risk.recommendation === 'APPROVE_WITH_CONDITIONS' &&
-        (canCheck || reviewActionAvailable(detail, 'APPROVE_WITH_CONDITIONS')) && <ConditionsForm
+      {detail.state === 'REVIEW_PENDING' && conditional && <ConditionsForm
         key={`${detail.id}:${detail.reviewVersion}:${detail.dryRun?.simulationId}`}
         detail={detail} busy={busy} onCommand={onCommand}/>}
     </>}
+    {detail.state === 'REVIEW_PENDING' && !conditional && <DecisionBar key={detail.id}
+      detail={detail} busy={busy} onCommand={onCommand}
+      locked={risk?.recommendation !== 'APPROVE' || !reviewActionAvailable(detail, 'APPROVE')}/>}
     {approval && <div className="copilot-approval">
       <strong>{approval.action === 'APPROVE_WITH_CONDITIONS' ? '조건부 승인 완료' : '승인 완료'}</strong>
       {phase === 2 && <p className="copilot-note">이 환경은 승인까지 지원합니다. 카나리는 Phase&nbsp;3에서 별도로 시작합니다.</p>}

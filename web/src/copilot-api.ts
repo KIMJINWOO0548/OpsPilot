@@ -53,6 +53,7 @@ export type PolicyTrace = {requested: PolicyPoint; reobserved: PolicyPoint; curr
 
 export type DryRun = {
   simulationId: string;
+  computedAt: string;
   simulationDigest: string;
   coverage: string;
   counts: Count[];

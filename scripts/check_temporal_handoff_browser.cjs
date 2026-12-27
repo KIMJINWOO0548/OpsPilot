@@ -50,6 +50,24 @@ const analysis={state:'SUPPORTED',recommended_action:'manual_inspection',reason:
  await page.locator('.review-verdict').waitFor();
  assert.equal(await requestHeading.getAttribute('title'),proposal.proposal_id);
  await page.getByRole('alert').waitFor({state:'hidden'});
+ const brief=page.locator('.review-brief');
+ assert.deepEqual(await brief.locator('h2').allTextContents(),['요청 요약','근거 문서','위험도']);
+ await page.locator('.review-audit-timeline').waitFor();
+ await page.route('**/api/v1/proposals/synthetic-proposal',route=>route.fulfill({
+   json:{...proposal,citations:[],evidence_reviewable:false}
+ }),{times:1});
+ await proposalLink.click();
+ await brief.getByText('근거 없음',{exact:true}).waitFor();
+ for(const width of [1440,390]){
+   await page.setViewportSize({width,height:900});
+   await brief.scrollIntoViewIfNeeded();
+   const dock=page.getByRole('group',{name:'검토 조치'});
+   const box=await dock.boundingBox();
+   assert.ok(box && box.x>=0 && box.x+box.width<=width+1 && box.y+box.height>=850 && box.y+box.height<=901);
+   assert.ok(await dock.getByRole('button',{name:'반려',exact:true}).isDisabled());
+   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
+   await page.screenshot({path:path.join(out,`missing-evidence-${width}.png`)});
+ }
  assert.deepEqual(errors,[]);
  fs.writeFileSync(path.join(out,'result.json'),JSON.stringify({status:'PASS',scope:'actual Chromium UI; intercepted synthetic API; backend separately tested',browser:browser.version(),viewports,requestPaths:posts.map(p=>p.path),exactSavedClocks:true,invalidAuditsRecovered:invalidAudits.length,wrongProposalRejected:true,errors},null,2));
  }finally{await browser.close();}

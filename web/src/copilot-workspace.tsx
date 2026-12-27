@@ -1,7 +1,7 @@
 import {useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent} from 'react';
 import {actionLabel, formatTime, kstInput, label, reasonLabel, toIso} from './helpers';
 import {ReviewIcon} from './review-icons';
-import {CopilotReview} from './copilot-review';
+import {CopilotReview, ReviewBriefs} from './copilot-review';
 import {ImpactTrace, ReviewHistory} from './copilot-review-trace';
 import {CopilotExecution} from './copilot-execution';
 import {PolicyTimeline, PolicySourceDetails} from './copilot-policy-trace';
@@ -12,6 +12,7 @@ import {
   type DryRun, type Operation, type QueueSearch, type ReviewCommand, type Source, type SourcePin, type WriteAttempt,
 } from './copilot-api';
 import './copilot-workspace.css';
+import './copilot-briefs.css';
 
 type Account = {user_id: string; tenant: string; team: string; role: string; csrf_token: string};
 type Props = {
@@ -155,7 +156,7 @@ function Impact({result, trace, onSource}: {result: DryRun; trace: CopilotDetail
     </section>
     <section className="copilot-card" aria-labelledby="copilot-scenarios-title">
       <header className="copilot-card-heading"><h2 id="copilot-scenarios-title"><ReviewIcon name="shield" size={18}/>규정 시뮬레이션</h2><span className="copilot-note">점검 우선순위</span></header>
-      {!result.scenarioFindings.length && <p className="copilot-note">이 범위에서 검증한 시나리오가 없습니다.</p>}
+      {!result.scenarioFindings.length && <p className="copilot-note"><span className="copilot-missing">근거 없음</span> 이 범위에서 검증한 시나리오가 없습니다.</p>}
       <ul className="copilot-scenarios policy-forecast">{result.scenarioFindings.map(finding => <li key={finding.scenarioId}>
         <div className="forecast-point"><strong>{finding.scenarioId.startsWith('next-shift-') ? '다음 교대' : '요청 시점'}</strong>
           <Moment value={finding.effectiveAt}/></div>
@@ -167,6 +168,7 @@ function Impact({result, trace, onSource}: {result: DryRun; trace: CopilotDetail
         {finding.state !== 'SUPPORTED' && <p className="copilot-note">{finding.assumption} · {finding.reason === 'Cyclic precedence among current approved instructions'
           ? '규정 대체 관계가 순환합니다.' : reasonLabel(finding.reason)}</p>}
         <div className="forecast-citations">
+        {!finding.pins.length && <span className="copilot-missing">근거 없음</span>}
         {finding.pins.map(pin => <button key={pin.pinId} className="copilot-quiet" type="button"
           onClick={event => onSource(event, pin)} aria-label={`원문 열기 ${pin.sourceId} · v${pin.sourceVersion}`}>
           <ReviewIcon name="file" size={15}/>{pin.sourceId} · v{pin.sourceVersion}
@@ -653,8 +655,10 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
           {detail && <>
             <div className="copilot-analysis">
             <section className="copilot-card copilot-request">
+              <div className="copilot-briefs">
+              <section className="decision-card decision-summary">
               <header className="copilot-context">
-                <div><ReviewIcon name={operationIcon[detail.spec.kind]}/>{operationName(detail.spec)}
+                <div><h3><ReviewIcon name={operationIcon[detail.spec.kind]}/>요청 요약</h3>
                   <span className="copilot-context-sep">/</span>
                   <code className="review-mono" title={detail.id}>#{detail.id.slice(0, 8)}</code>
                   <CopyValue key={detail.id} label="요청 ID" value={detail.id}/>
@@ -664,11 +668,15 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
               <h2 ref={requestTitle} tabIndex={-1} id="copilot-request-title">{detail.spec.reason.trim() || operationName(detail.spec)}</h2>
               <div className="copilot-byline">
                 <span data-state={detail.state}>{stateLabel(detail.state)}</span>
-                {detail.requesterRef && <span><ReviewIcon name="user" size={14}/>{detail.requesterRef}</span>}
-                <span><ReviewIcon name="clock" size={14}/><Moment value={detail.createdAt}/> 등록</span>
+                <span>{operationName(detail.spec)}</span>
+                {detail.dryRun?.counts.map(count => <span key={count.unit}>{countText(count)}</span>)}
               </div>
-              <dl className="copilot-clocks"><div><dt>유효 시점</dt><dd><Moment value={detail.effectiveAt}/></dd></div>
-                <div><dt>관측 시점</dt><dd><Moment value={detail.knownAsOf}/></dd></div></dl>
+              {detail.dryRun?.diff.length === 1 && <div className="decision-change">
+                {displayValue(detail.dryRun.diff[0].before)}<ReviewIcon name="arrow" size={16}/>{displayValue(detail.dryRun.diff[0].after)}
+              </div>}
+              </section>
+              <ReviewBriefs detail={detail} onSource={(event, pin) => void openSource(event, pin)}/>
+              </div>
               {!detail.dryRun && detail.dryRunStatus !== 'REVIEW_REFRESH_REQUIRED' && <p className="copilot-note">아직 계산 결과가 없습니다.</p>}
               {detail.state === 'REVIEW_PENDING' && !canCalculate &&
                 <p className="copilot-note">인계된 요청은 작성자와 현재 담당자만 영향도를 다시 계산할 수 있습니다.</p>}
@@ -677,10 +685,12 @@ export function CopilotWorkspace({account, capability, onNavigate, onSignOut, on
                 {detail.reasonCodes.flatMap(code => reviewReasons[code] ?
                   [<li key={code}>{code === 'REVIEW_REFRESH_REQUIRED' ? refreshHint : reviewReasons[code]}</li>] : [])}
               </ul>}
+              <dl className="copilot-clocks"><div><dt>유효 시점</dt><dd><Moment value={detail.effectiveAt}/></dd></div>
+                <div><dt>관측 시점</dt><dd><Moment value={detail.knownAsOf}/></dd></div></dl>
               {detail.policyTrace && <PolicyTimeline key={detail.id} trace={detail.policyTrace}
                 permission={detail.spec.kind === 'PERMISSION'} approved={!!detail.approval}
                 selectedPin={source?.pinId} onSource={(event, pin) => void openSource(event, pin)}/>}
-              <ReviewHistory key={`${detail.id}:${detail.reviewVersion}`} history={detail.reviewHistory}/>
+              <ReviewHistory key={`${detail.id}:${detail.reviewVersion}`} detail={detail}/>
             </section>
             {capability.phase >= 3 && <CopilotExecution key={detail.approval?.id ?? detail.id} detail={detail} client={client} busy={writing || loading}
               onRefreshDetail={id => {void open(id, true, true);}} onAccessLost={cause => failure(cause, true)}/>}

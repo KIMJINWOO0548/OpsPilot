@@ -44,6 +44,7 @@ function Point({title, point, previous, selectedPin, onSource}: Pick<Props, 'sel
     </div>
     {changes.length > 0 && <p className="policy-delta">{changes.map(field => fields[field]).join('·')} 변경</p>}
     {cause[point.reasonCode] && <p className="policy-cause">{cause[point.reasonCode]}</p>}
+    {!point.pins.length && <span className="copilot-missing">근거 없음</span>}
     {point.pins.length > 0 && <div className="policy-pins">{point.pins.map(pin => {
       const instruction = actionLabel(pin.instruction);
       return <button key={pin.pinId} type="button" className="copilot-quiet"
